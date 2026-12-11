@@ -11,7 +11,7 @@ import math
 import os
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import matplotlib
@@ -150,6 +150,7 @@ def fetch_esri_bounds(
     tile_cache: TileCache,
     max_tiles: int = 1500,
     timeout_s: float = 30.0,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[np.ndarray, Affine, float]:
     """Fetch and stitch Esri World Imagery tiles covering EPSG:3857 bounds."""
     res = 2 * ORIGIN / 256 / (2**zoom)
@@ -162,10 +163,21 @@ def fetch_esri_bounds(
     y1 = math.floor((ORIGIN - miny) / ts)
 
     xys = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
-    if len(xys) > max_tiles:
+    total_tiles = len(xys)
+    if total_tiles > max_tiles:
         raise ValueError(
-            f"Polygon bounding box requires {len(xys)} tiles (limit={max_tiles}). "
+            f"Polygon bounding box requires {total_tiles} tiles (limit={max_tiles}). "
             "Split the area into smaller plots or lower zoom."
+        )
+
+    if progress_cb:
+        progress_cb(
+            {
+                "stage": "fetching_imagery",
+                "message": f"Fetching {total_tiles} satellite tile(s) at zoom {zoom}...",
+                "tiles_done": 0,
+                "tiles_total": total_tiles,
+            }
         )
 
     def get_tile(xy: tuple[int, int]) -> tuple[tuple[int, int], np.ndarray]:
@@ -187,9 +199,19 @@ def fetch_esri_bounds(
         raise RuntimeError(f"Failed fetching Esri tile {xy} at zoom {zoom} (HTTP {last_status}).")
 
     img = np.zeros(((y1 - y0 + 1) * 256, (x1 - x0 + 1) * 256, 3), dtype=np.uint8)
-    with ThreadPoolExecutor(max_workers=min(8, max(1, len(xys)))) as executor:
-        for (x, y), tile in executor.map(get_tile, xys):
+    step_every = max(1, total_tiles // 20)
+    with ThreadPoolExecutor(max_workers=min(8, max(1, total_tiles))) as executor:
+        for done_idx, ((x, y), tile) in enumerate(executor.map(get_tile, xys), start=1):
             img[(y - y0) * 256 : (y - y0 + 1) * 256, (x - x0) * 256 : (x - x0 + 1) * 256] = tile
+            if progress_cb and (done_idx == total_tiles or done_idx % step_every == 0):
+                progress_cb(
+                    {
+                        "stage": "fetching_imagery",
+                        "message": f"Fetched {done_idx}/{total_tiles} satellite tiles",
+                        "tiles_done": done_idx,
+                        "tiles_total": total_tiles,
+                    }
+                )
 
     tf = from_origin(x0 * ts - ORIGIN, ORIGIN - y0 * ts, res, res)
     return img, tf, res
@@ -205,6 +227,7 @@ def predict_heatmap(
     batch_size: int = 16,
     use_imagenet_norm: bool = True,
     apply_sigmoid: bool = True,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> np.ndarray:
     """Run Hanning-blended sliding-window U-Net inference on an RGB uint8 image."""
     if not (0 <= overlap < tile_size):
@@ -220,6 +243,17 @@ def predict_heatmap(
     ys = _tile_starts(ph, tile_size, stride)
     xs = _tile_starts(pw, tile_size, stride)
     coords = [(y, x) for y in ys for x in xs]
+    total_patches = len(coords)
+
+    if progress_cb:
+        progress_cb(
+            {
+                "stage": "running_inference",
+                "message": f"Running U-Net inference on {total_patches} patch(es)...",
+                "patches_done": 0,
+                "patches_total": total_patches,
+            }
+        )
 
     w1d = np.hanning(tile_size + 2)[1:-1].astype(np.float32)
     w2d = np.outer(w1d, w1d)
@@ -228,7 +262,7 @@ def predict_heatmap(
     weight_sum = np.zeros((ph, pw), dtype=np.float32)
 
     use_cuda_amp = device.startswith("cuda")
-    for i in range(0, len(coords), batch_size):
+    for i in range(0, total_patches, batch_size):
         batch_coords = coords[i : i + batch_size]
         patches = np.stack(
             [padded[y : y + tile_size, x : x + tile_size] for y, x in batch_coords]
@@ -247,6 +281,17 @@ def predict_heatmap(
         for (y, x), pred in zip(batch_coords, preds):
             prob_sum[y : y + tile_size, x : x + tile_size] += pred * w2d
             weight_sum[y : y + tile_size, x : x + tile_size] += w2d
+
+        if progress_cb:
+            done_patches = min(total_patches, i + len(batch_coords))
+            progress_cb(
+                {
+                    "stage": "running_inference",
+                    "message": f"Inference {done_patches}/{total_patches} patches",
+                    "patches_done": done_patches,
+                    "patches_total": total_patches,
+                }
+            )
 
     heatmap = prob_sum / np.maximum(weight_sum, 1e-6)
     return heatmap[:h, :w]
@@ -377,6 +422,7 @@ class TreeDetectorService:
         buffer_m: float | None = None,
         include_heatmap: bool = True,
         heatmap_max_dim: int | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[PolygonPrediction]:
         """Run tree detection and heatmap generation for each polygon."""
         if self.model is None:
@@ -390,11 +436,35 @@ class TreeDetectorService:
         tile_size = self.default_tile_size()
         buf_m = buffer_m if buffer_m is not None else self.settings.buffer_m
         max_dim = heatmap_max_dim if heatmap_max_dim is not None else self.settings.heatmap_max_dim
+        total_plots = len(geoms_3857)
+
+        def emit(event: dict[str, Any]) -> None:
+            if progress_cb:
+                progress_cb(event)
+
+        emit(
+            {
+                "stage": "starting",
+                "message": f"Starting analysis for {total_plots} plot(s) on {self.device}...",
+                "plot_index": 0,
+                "plot_total": total_plots,
+            }
+        )
 
         results: list[PolygonPrediction] = []
         for idx, (geom_3857, lat) in enumerate(zip(geoms_3857, centres_lat)):
             cos_lat = max(0.1, math.cos(math.radians(lat)))
             buf_bounds = geom_3857.buffer(buf_m / cos_lat).bounds
+
+            def plot_cb(payload: dict[str, Any], plot_i: int = idx) -> None:
+                emit(
+                    {
+                        **payload,
+                        "plot_index": plot_i + 1,
+                        "plot_total": total_plots,
+                        "message": f"Plot {plot_i + 1}/{total_plots}: {payload['message']}",
+                    }
+                )
 
             img, tf, res = fetch_esri_bounds(
                 bounds_3857=buf_bounds,
@@ -404,6 +474,7 @@ class TreeDetectorService:
                 tile_cache=self.tile_cache,
                 max_tiles=self.settings.max_tiles,
                 timeout_s=self.settings.request_timeout_s,
+                progress_cb=plot_cb if progress_cb else None,
             )
 
             with self._infer_lock:
@@ -414,7 +485,17 @@ class TreeDetectorService:
                     tile_size=tile_size,
                     overlap=self.settings.overlap,
                     batch_size=self.settings.batch_size,
+                    progress_cb=plot_cb if progress_cb else None,
                 )
+
+            emit(
+                {
+                    "stage": "detecting_trees",
+                    "message": f"Plot {idx + 1}/{total_plots}: Detecting tree peaks inside polygon...",
+                    "plot_index": idx + 1,
+                    "plot_total": total_plots,
+                }
+            )
 
             gsd = res * cos_lat
             if min_dist_px is not None:
@@ -458,6 +539,14 @@ class TreeDetectorService:
                         trees_4326 = list(zip(lons, lats, inside_scores))
 
             if include_heatmap:
+                emit(
+                    {
+                        "stage": "rendering_heatmap",
+                        "message": f"Plot {idx + 1}/{total_plots}: Encoding heatmap overlay...",
+                        "plot_index": idx + 1,
+                        "plot_total": total_plots,
+                    }
+                )
                 b64, bounds_4326, out_w, out_h = render_heatmap_png(
                     heatmap=heatmap,
                     tf=tf,
@@ -466,6 +555,17 @@ class TreeDetectorService:
                 )
             else:
                 b64, bounds_4326, out_w, out_h = None, None, None, None
+
+            emit(
+                {
+                    "stage": "plot_done",
+                    "message": f"Plot {idx + 1}/{total_plots}: Detected {len(trees_4326)} trees.",
+                    "plot_index": idx + 1,
+                    "plot_total": total_plots,
+                    "poly_id": idx,
+                    "tree_count": len(trees_4326),
+                }
+            )
 
             results.append(
                 PolygonPrediction(

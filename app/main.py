@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import io
 import json
@@ -9,6 +10,7 @@ from typing import Any
 
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import geopandas as gpd
 from pydantic import ValidationError
@@ -159,50 +161,20 @@ def _build_response(
     )
 
 
-def _run_prediction(
+def _resolve_params(
     service: TreeDetectorService,
-    items_4326: list[tuple[BaseGeometry, dict[str, Any]]],
-    zoom: int | None = None,
-    threshold: float | None = None,
-    min_dist_m: float | None = None,
-    min_dist_px: int | None = None,
-    buffer_m: float | None = None,
-    include_heatmap: bool = True,
-    heatmap_max_dim: int | None = None,
-) -> PredictResponse:
-    if not service.is_ready:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"Model checkpoint is not loaded ({service.load_error}). "
-                f"Place best.pt at '{service.settings.ckpt_path}' and call POST /reload or restart the server."
-            ),
-        )
-
-    geoms_3857 = [shapely_transform(_TO_3857.transform, geom) for geom, _ in items_4326]
-    centres_lat = [float(geom.centroid.y) for geom, _ in items_4326]
-
+    zoom: int | None,
+    threshold: float | None,
+    min_dist_m: float | None,
+    min_dist_px: int | None,
+    buffer_m: float | None,
+    include_heatmap: bool,
+    heatmap_max_dim: int | None,
+) -> tuple[int, float, float, int, dict[str, Any]]:
     resolved_zoom = zoom if zoom is not None else service.default_zoom()
     resolved_thr = threshold if threshold is not None else service.default_threshold()
     resolved_buf = buffer_m if buffer_m is not None else service.settings.buffer_m
     resolved_max_dim = heatmap_max_dim if heatmap_max_dim is not None else service.settings.heatmap_max_dim
-
-    try:
-        preds = service.predict_polygons(
-            geoms_3857=geoms_3857,
-            centres_lat=centres_lat,
-            zoom=resolved_zoom,
-            threshold=resolved_thr,
-            min_dist_m=min_dist_m,
-            min_dist_px=min_dist_px,
-            buffer_m=resolved_buf,
-            include_heatmap=include_heatmap,
-            heatmap_max_dim=resolved_max_dim,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     params_used: dict[str, Any] = {
         "device": service.device,
@@ -223,7 +195,175 @@ def _run_prediction(
     else:
         params_used["min_dist_m"] = service.settings.default_min_dist_m
 
+    return resolved_zoom, resolved_thr, resolved_buf, resolved_max_dim, params_used
+
+
+def _parse_predict_payload(
+    payload: dict[str, Any],
+    zoom: int | None,
+    threshold: float | None,
+    min_dist_m: float | None,
+    min_dist_px: int | None,
+    buffer_m: float | None,
+    include_heatmap: bool | None,
+    heatmap_max_dim: int | None,
+) -> tuple[list[tuple[BaseGeometry, dict[str, Any]]], dict[str, Any]]:
+    if "geojson" in payload:
+        try:
+            req_obj = PredictRequest.model_validate(payload)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        geojson_dict = req_obj.geojson
+        opts = {
+            "zoom": zoom if zoom is not None else req_obj.zoom,
+            "threshold": threshold if threshold is not None else req_obj.threshold,
+            "min_dist_m": min_dist_m if min_dist_m is not None else req_obj.min_dist_m,
+            "min_dist_px": min_dist_px if min_dist_px is not None else req_obj.min_dist_px,
+            "buffer_m": buffer_m if buffer_m is not None else (req_obj.buffer_m if "buffer_m" in req_obj.model_fields_set else None),
+            "include_heatmap": include_heatmap if include_heatmap is not None else req_obj.include_heatmap,
+            "heatmap_max_dim": heatmap_max_dim if heatmap_max_dim is not None else (req_obj.heatmap_max_dim if "heatmap_max_dim" in req_obj.model_fields_set else None),
+        }
+    else:
+        geojson_dict = payload
+        opts = {
+            "zoom": zoom,
+            "threshold": threshold,
+            "min_dist_m": min_dist_m,
+            "min_dist_px": min_dist_px,
+            "buffer_m": buffer_m,
+            "include_heatmap": True if include_heatmap is None else include_heatmap,
+            "heatmap_max_dim": heatmap_max_dim,
+        }
+
+    items_4326 = _extract_features_from_geojson(geojson_dict)
+    return items_4326, opts
+
+
+def _ensure_service_ready(service: TreeDetectorService) -> None:
+    if not service.is_ready:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Model checkpoint is not loaded ({service.load_error}). "
+                f"Place best.pt at '{service.settings.ckpt_path}' and call POST /reload or restart the server."
+            ),
+        )
+
+
+def _run_prediction(
+    service: TreeDetectorService,
+    items_4326: list[tuple[BaseGeometry, dict[str, Any]]],
+    zoom: int | None = None,
+    threshold: float | None = None,
+    min_dist_m: float | None = None,
+    min_dist_px: int | None = None,
+    buffer_m: float | None = None,
+    include_heatmap: bool = True,
+    heatmap_max_dim: int | None = None,
+) -> PredictResponse:
+    _ensure_service_ready(service)
+
+    geoms_3857 = [shapely_transform(_TO_3857.transform, geom) for geom, _ in items_4326]
+    centres_lat = [float(geom.centroid.y) for geom, _ in items_4326]
+    resolved_zoom, resolved_thr, resolved_buf, resolved_max_dim, params_used = _resolve_params(
+        service, zoom, threshold, min_dist_m, min_dist_px, buffer_m, include_heatmap, heatmap_max_dim
+    )
+
+    try:
+        preds = service.predict_polygons(
+            geoms_3857=geoms_3857,
+            centres_lat=centres_lat,
+            zoom=resolved_zoom,
+            threshold=resolved_thr,
+            min_dist_m=min_dist_m,
+            min_dist_px=min_dist_px,
+            buffer_m=resolved_buf,
+            include_heatmap=include_heatmap,
+            heatmap_max_dim=resolved_max_dim,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     return _build_response(items_4326, preds, params_used)
+
+
+def _sse_event(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _stream_prediction_response(
+    service: TreeDetectorService,
+    items_4326: list[tuple[BaseGeometry, dict[str, Any]]],
+    zoom: int | None = None,
+    threshold: float | None = None,
+    min_dist_m: float | None = None,
+    min_dist_px: int | None = None,
+    buffer_m: float | None = None,
+    include_heatmap: bool = True,
+    heatmap_max_dim: int | None = None,
+) -> StreamingResponse:
+    _ensure_service_ready(service)
+
+    geoms_3857 = [shapely_transform(_TO_3857.transform, geom) for geom, _ in items_4326]
+    centres_lat = [float(geom.centroid.y) for geom, _ in items_4326]
+    resolved_zoom, resolved_thr, resolved_buf, resolved_max_dim, params_used = _resolve_params(
+        service, zoom, threshold, min_dist_m, min_dist_px, buffer_m, include_heatmap, heatmap_max_dim
+    )
+
+    async def event_generator():
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+        def push(event_name: str, payload: dict[str, Any]) -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, (event_name, payload))
+
+        def worker() -> None:
+            try:
+                preds = service.predict_polygons(
+                    geoms_3857=geoms_3857,
+                    centres_lat=centres_lat,
+                    zoom=resolved_zoom,
+                    threshold=resolved_thr,
+                    min_dist_m=min_dist_m,
+                    min_dist_px=min_dist_px,
+                    buffer_m=resolved_buf,
+                    include_heatmap=include_heatmap,
+                    heatmap_max_dim=resolved_max_dim,
+                    progress_cb=lambda evt: push("progress", evt),
+                )
+                resp = _build_response(items_4326, preds, params_used)
+                push("result", resp.model_dump())
+            except ValueError as exc:
+                push("error", {"status_code": 400, "detail": str(exc)})
+            except RuntimeError as exc:
+                push("error", {"status_code": 502, "detail": str(exc)})
+            except Exception as exc:
+                push("error", {"status_code": 500, "detail": str(exc)})
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        task = asyncio.create_task(asyncio.to_thread(worker))
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                event_name, data = item
+                yield _sse_event(event_name, data)
+        finally:
+            await task
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -321,42 +461,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         heatmap_max_dim: int | None = Query(default=None, ge=32, le=4096, description="Override max PNG dimension in px (default: 1024)."),
     ) -> PredictResponse:
         service: TreeDetectorService = request.app.state.service
-
-        if "geojson" in payload:
-            try:
-                req_obj = PredictRequest.model_validate(payload)
-            except ValidationError as exc:
-                raise HTTPException(status_code=422, detail=exc.errors()) from exc
-            geojson_dict = req_obj.geojson
-            eff_zoom = zoom if zoom is not None else req_obj.zoom
-            eff_thr = threshold if threshold is not None else req_obj.threshold
-            eff_md_m = min_dist_m if min_dist_m is not None else req_obj.min_dist_m
-            eff_md_px = min_dist_px if min_dist_px is not None else req_obj.min_dist_px
-            eff_buf = buffer_m if buffer_m is not None else (req_obj.buffer_m if "buffer_m" in req_obj.model_fields_set else None)
-            eff_hm = include_heatmap if include_heatmap is not None else req_obj.include_heatmap
-            eff_max_dim = heatmap_max_dim if heatmap_max_dim is not None else (req_obj.heatmap_max_dim if "heatmap_max_dim" in req_obj.model_fields_set else None)
-        else:
-            geojson_dict = payload
-            eff_zoom = zoom
-            eff_thr = threshold
-            eff_md_m = min_dist_m
-            eff_md_px = min_dist_px
-            eff_buf = buffer_m
-            eff_hm = True if include_heatmap is None else include_heatmap
-            eff_max_dim = heatmap_max_dim
-
-        items_4326 = _extract_features_from_geojson(geojson_dict)
-        return _run_prediction(
-            service,
-            items_4326,
-            zoom=eff_zoom,
-            threshold=eff_thr,
-            min_dist_m=eff_md_m,
-            min_dist_px=eff_md_px,
-            buffer_m=eff_buf,
-            include_heatmap=eff_hm,
-            heatmap_max_dim=eff_max_dim,
+        items_4326, opts = _parse_predict_payload(
+            payload, zoom, threshold, min_dist_m, min_dist_px, buffer_m, include_heatmap, heatmap_max_dim
         )
+        return _run_prediction(service, items_4326, **opts)
+
+    @app.post("/predict/stream")
+    async def predict_stream(
+        request: Request,
+        payload: dict[str, Any] = Body(...),
+        zoom: int | None = Query(default=None, ge=1, le=22, description="Override zoom (default: checkpoint zoom or 18)."),
+        threshold: float | None = Query(default=None, gt=0.0, lt=1.0, description="Override threshold (default: checkpoint thr or 0.35)."),
+        min_dist_m: float | None = Query(default=None, gt=0.0, description="Override min tree spacing in metres (default: checkpoint min_dist or 2.5 m)."),
+        min_dist_px: int | None = Query(default=None, ge=1, description="Override min peak distance in pixels."),
+        buffer_m: float | None = Query(default=None, ge=0.0, le=200.0, description="Override edge buffer in metres (default: 25.0)."),
+        include_heatmap: bool | None = Query(default=None, description="Include base64 PNG heatmap overlay (default: true)."),
+        heatmap_max_dim: int | None = Query(default=None, ge=32, le=4096, description="Override max PNG dimension in px (default: 1024)."),
+    ) -> StreamingResponse:
+        service: TreeDetectorService = request.app.state.service
+        items_4326, opts = _parse_predict_payload(
+            payload, zoom, threshold, min_dist_m, min_dist_px, buffer_m, include_heatmap, heatmap_max_dim
+        )
+        return _stream_prediction_response(service, items_4326, **opts)
 
     @app.post("/predict/upload", response_model=PredictResponse)
     async def predict_upload(
@@ -374,6 +500,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raw_bytes = await file.read()
         items_4326 = _extract_features_from_upload(raw_bytes)
         return _run_prediction(
+            service,
+            items_4326,
+            zoom=zoom,
+            threshold=threshold,
+            min_dist_m=min_dist_m,
+            min_dist_px=min_dist_px,
+            buffer_m=buffer_m,
+            include_heatmap=include_heatmap,
+            heatmap_max_dim=heatmap_max_dim,
+        )
+
+    @app.post("/predict/upload/stream")
+    async def predict_upload_stream(
+        request: Request,
+        file: UploadFile = File(...),
+        zoom: int | None = Query(default=None, ge=1, le=22, description="Override zoom (default: checkpoint zoom or 18)."),
+        threshold: float | None = Query(default=None, gt=0.0, lt=1.0, description="Override threshold (default: checkpoint thr or 0.35)."),
+        min_dist_m: float | None = Query(default=None, gt=0.0, description="Override min tree spacing in metres (default: checkpoint min_dist or 2.5 m)."),
+        min_dist_px: int | None = Query(default=None, ge=1, description="Override min peak distance in pixels."),
+        buffer_m: float = Query(default=25.0, ge=0.0, le=200.0, description="Edge buffer around each polygon in metres."),
+        include_heatmap: bool = Query(default=True, description="Include base64 PNG heatmap overlay per polygon."),
+        heatmap_max_dim: int = Query(default=1024, ge=32, le=4096, description="Max PNG width/height in pixels."),
+    ) -> StreamingResponse:
+        service: TreeDetectorService = request.app.state.service
+        raw_bytes = await file.read()
+        items_4326 = _extract_features_from_upload(raw_bytes)
+        return _stream_prediction_response(
             service,
             items_4326,
             zoom=zoom,

@@ -11,6 +11,11 @@ const inputSummary = document.getElementById("inputSummary");
 const clearBtn = document.getElementById("clearBtn");
 const predictBtn = document.getElementById("predictBtn");
 const statusMsg = document.getElementById("statusMsg");
+const progressPanel = document.getElementById("progressPanel");
+const progressStage = document.getElementById("progressStage");
+const progressPct = document.getElementById("progressPct");
+const progressFill = document.getElementById("progressFill");
+const progressLog = document.getElementById("progressLog");
 
 const paramThreshold = document.getElementById("paramThreshold");
 const paramMinDist = document.getElementById("paramMinDist");
@@ -220,6 +225,8 @@ clearBtn.addEventListener("click", () => {
   heatmapOverlays = [];
   lastResponse = null;
   resultsSection.classList.add("hidden");
+  progressPanel.classList.add("hidden");
+  progressLog.innerHTML = "";
   setStatus("");
   updateInputState();
 });
@@ -374,9 +381,132 @@ opacitySlider.addEventListener("input", () => {
   heatmapOverlays.forEach((ov) => ov.setOpacity(val));
 });
 
+function computeProgressPct(evt) {
+  const total = Math.max(1, evt.plot_total || 1);
+  const idx = Math.max(0, (evt.plot_index || 1) - 1);
+  if (evt.stage === "starting") return 2;
+
+  let frac = 0.05;
+  if (evt.stage === "fetching_imagery") {
+    const ratio = evt.tiles_total ? (evt.tiles_done || 0) / evt.tiles_total : 0;
+    frac = 0.05 + 0.30 * ratio;
+  } else if (evt.stage === "running_inference") {
+    const ratio = evt.patches_total ? (evt.patches_done || 0) / evt.patches_total : 0;
+    frac = 0.35 + 0.50 * ratio;
+  } else if (evt.stage === "detecting_trees") {
+    frac = 0.90;
+  } else if (evt.stage === "rendering_heatmap") {
+    frac = 0.96;
+  } else if (evt.stage === "plot_done") {
+    frac = 1.0;
+  }
+
+  return Math.min(99, Math.max(2, Math.round(((idx + frac) / total) * 100)));
+}
+
+let lastProgressStepKey = null;
+
+function resetProgressUI() {
+  lastProgressStepKey = null;
+  progressLog.innerHTML = "";
+  progressFill.style.width = "2%";
+  progressPct.textContent = "2%";
+  progressStage.textContent = "Starting...";
+  progressPanel.classList.remove("hidden");
+}
+
+function handleProgressEvent(evt) {
+  const pct = computeProgressPct(evt);
+  progressFill.style.width = `${pct}%`;
+  progressPct.textContent = `${pct}%`;
+  progressStage.textContent = evt.message || evt.stage;
+
+  const stepKey = `${evt.plot_index || 0}:${evt.stage}`;
+  const lastLi = progressLog.lastElementChild;
+
+  if (lastLi && lastProgressStepKey === stepKey) {
+    lastLi.textContent = `● ${evt.message}`;
+  } else {
+    if (lastLi && lastLi.classList.contains("active")) {
+      lastLi.classList.remove("active");
+      lastLi.classList.add("done");
+      lastLi.textContent = lastLi.textContent.replace(/^●\s*/, "✓ ");
+    }
+    const li = document.createElement("li");
+    li.className = evt.stage === "plot_done" ? "done" : "active";
+    li.textContent = `${evt.stage === "plot_done" ? "✓" : "●"} ${evt.message}`;
+    progressLog.appendChild(li);
+    lastProgressStepKey = stepKey;
+  }
+
+  progressLog.scrollTop = progressLog.scrollHeight;
+}
+
+function finalizeProgressUI(ok, finalMessage) {
+  const lastLi = progressLog.lastElementChild;
+  if (lastLi && lastLi.classList.contains("active")) {
+    lastLi.classList.remove("active");
+    lastLi.classList.add(ok ? "done" : "error");
+    lastLi.textContent = lastLi.textContent.replace(/^●\s*/, ok ? "✓ " : "✕ ");
+  }
+  if (ok) {
+    progressFill.style.width = "100%";
+    progressPct.textContent = "100%";
+  }
+  progressStage.textContent = finalMessage;
+}
+
+async function consumeSseStream(resp) {
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResult = null;
+
+  const dispatchBlock = (block) => {
+    if (!block.trim()) return;
+    let eventName = "message";
+    const dataLines = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (!dataLines.length) return;
+    const payload = JSON.parse(dataLines.join("\n"));
+    if (eventName === "progress") {
+      handleProgressEvent(payload);
+    } else if (eventName === "result") {
+      finalResult = payload;
+    } else if (eventName === "error") {
+      throw new Error(payload.detail || "Streaming inference error");
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split(/\r?\n\r?\n/);
+    buffer = parts.pop() || "";
+    for (const part of parts) {
+      dispatchBlock(part);
+    }
+  }
+  if (buffer.trim()) {
+    dispatchBlock(buffer);
+  }
+  if (!finalResult) {
+    throw new Error("Stream ended without a final result.");
+  }
+  return finalResult;
+}
+
 predictBtn.addEventListener("click", async () => {
   predictBtn.disabled = true;
-  setStatus("Fetching imagery & running model...");
+  resetProgressUI();
+  setStatus("Streaming live progress...");
 
   try {
     const qs = buildQueryString();
@@ -385,27 +515,34 @@ predictBtn.addEventListener("click", async () => {
     if (uploadedFile) {
       const formData = new FormData();
       formData.append("file", uploadedFile);
-      resp = await fetch(`${API_BASE}/predict/upload${qs}`, {
+      resp = await fetch(`${API_BASE}/predict/upload/stream${qs}`, {
         method: "POST",
         body: formData,
       });
     } else {
       const geojson = drawnItems.toGeoJSON();
-      resp = await fetch(`${API_BASE}/predict${qs}`, {
+      resp = await fetch(`${API_BASE}/predict/stream${qs}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(geojson),
       });
     }
 
-    const body = await resp.json();
     if (!resp.ok) {
-      throw new Error(body.detail || `HTTP ${resp.status}`);
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const errBody = await resp.json();
+        detail = errBody.detail || detail;
+      } catch {}
+      throw new Error(detail);
     }
 
+    const body = await consumeSseStream(resp);
+    finalizeProgressUI(true, `Done — ${body.total_tree_count} trees detected`);
     renderResults(body);
     setStatus(`Done — detected ${body.total_tree_count} trees.`, "ok");
   } catch (err) {
+    finalizeProgressUI(false, `Failed: ${err.message}`);
     setStatus(`Error: ${err.message}`, "error");
   } finally {
     updateInputState();

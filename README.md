@@ -48,6 +48,8 @@ FastAPI service built from `notebooks/tree_detection_colab.ipynb` (ResNet-34 U-N
   }
   ```
 - `POST /predict/upload` — Accepts a multipart `.geojson` file upload (`file=@plots.geojson`).
+- `POST /predict/stream` — Same as `/predict`, streaming live Server-Sent Events (`progress` updates for tile fetching, inference patches, peak detection, heatmap encoding, plus final `result`).
+- `POST /predict/upload/stream` — Same as `/predict/upload`, streaming live Server-Sent Events.
 
 Interactive Swagger docs are available at `http://localhost:8000/docs`.
 

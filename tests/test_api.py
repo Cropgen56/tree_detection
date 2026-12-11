@@ -292,3 +292,78 @@ def test_ui_static_routes_and_docs(tmp_path: Path):
 
         r_health = client.get("/health")
         assert r_health.status_code == 200
+
+
+def _parse_sse_events(raw_text: str) -> list[tuple[str, dict]]:
+    events = []
+    for block in raw_text.strip().split("\n\n"):
+        if not block.strip():
+            continue
+        event_name = "message"
+        data_lines = []
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event_name = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line.split(":", 1)[1].strip())
+        if data_lines:
+            events.append((event_name, json.loads("\n".join(data_lines))))
+    return events
+
+
+def test_predict_stream_and_upload_stream_events(tmp_path: Path):
+    ckpt = tmp_path / "best.pt"
+    _save_test_checkpoint(ckpt, head_bias=2.5)
+    app = create_app(Settings(ckpt_path=str(ckpt), device="cpu"))
+
+    with TestClient(app) as client:
+        _mock_tile_session(client.app.state.service)
+
+        with client.stream("POST", "/predict/stream", json=SAMPLE_FEATURE_COLLECTION) as resp:
+            assert resp.status_code == 200
+            assert resp.headers["content-type"].startswith("text/event-stream")
+            raw = resp.read().decode("utf-8")
+
+        events = _parse_sse_events(raw)
+        stages = [data["stage"] for name, data in events if name == "progress"]
+        for expected in ("starting", "fetching_imagery", "running_inference", "detecting_trees", "rendering_heatmap", "plot_done"):
+            assert expected in stages
+
+        results = [data for name, data in events if name == "result"]
+        assert len(results) == 1
+        assert results[0]["total_tree_count"] > 0
+        assert results[0]["plots"][0]["heatmap"] is not None
+
+        # Also test /predict/upload/stream
+        raw_geo = json.dumps(SAMPLE_FEATURE_COLLECTION).encode("utf-8")
+        with client.stream(
+            "POST",
+            "/predict/upload/stream",
+            files={"file": ("plots.geojson", raw_geo, "application/geo+json")},
+        ) as resp_up:
+            assert resp_up.status_code == 200
+            up_events = _parse_sse_events(resp_up.read().decode("utf-8"))
+        assert any(name == "result" for name, _ in up_events)
+
+
+def test_predict_stream_errors(tmp_path: Path):
+    ckpt = tmp_path / "missing.pt"
+    app_missing = create_app(Settings(ckpt_path=str(ckpt), device="cpu"))
+    with TestClient(app_missing) as client:
+        r_503 = client.post("/predict/stream", json=SAMPLE_FEATURE_COLLECTION)
+        assert r_503.status_code == 503
+
+    ckpt_ok = tmp_path / "best.pt"
+    _save_test_checkpoint(ckpt_ok)
+    app_small_cap = create_app(Settings(ckpt_path=str(ckpt_ok), device="cpu", max_tiles=2))
+    with TestClient(app_small_cap) as client:
+        huge_poly = {
+            "type": "Polygon",
+            "coordinates": [[[77.0, 12.0], [77.5, 12.0], [77.5, 12.5], [77.0, 12.5], [77.0, 12.0]]],
+        }
+        with client.stream("POST", "/predict/stream", json=huge_poly) as resp:
+            assert resp.status_code == 200
+            events = _parse_sse_events(resp.read().decode("utf-8"))
+        err_events = [data for name, data in events if name == "error"]
+        assert len(err_events) == 1
+        assert err_events[0]["status_code"] == 400

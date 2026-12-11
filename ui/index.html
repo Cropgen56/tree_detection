@@ -88,6 +88,16 @@
           Count Trees
         </button>
         <div id="statusMsg" class="status-msg" role="status"></div>
+        <div id="progressPanel" class="progress-panel hidden" aria-live="polite">
+          <div class="progress-head">
+            <span id="progressStage">Preparing...</span>
+            <span id="progressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+          <ul id="progressLog" class="progress-log"></ul>
+        </div>
       </section>
 
       <section id="resultsSection" class="panel hidden">
