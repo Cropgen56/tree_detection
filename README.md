@@ -50,6 +50,8 @@ FastAPI service built from `notebooks/tree_detection_colab.ipynb` (ResNet-34 U-N
 - `POST /predict/upload` — Accepts a multipart `.geojson` file upload (`file=@plots.geojson`).
 - `POST /predict/stream` — Same as `/predict`, streaming live Server-Sent Events (`progress` updates for tile fetching, inference patches, peak detection, heatmap encoding, plus final `result`).
 - `POST /predict/upload/stream` — Same as `/predict/upload`, streaming live Server-Sent Events.
+- `POST /monitor` & `POST /monitor/stream` — Multi-sensor field monitoring over a date range (defaults to last 6 months) using Microsoft Planetary Computer (`sentinel-2-l2a` NDVI/NDRE/NDMI, `sentinel-1-rtc` RVI/VH dB, `landsat-c2-l2` LST) and CHIRPS rainfall (with Open-Meteo fallback), plus crown-masked indices when detected trees are passed.
+- `POST /monitor/upload` & `POST /monitor/upload/stream` — Multipart `.geojson` upload equivalents for field monitoring.
 
 Interactive Swagger docs are available at `http://localhost:8000/docs`.
 

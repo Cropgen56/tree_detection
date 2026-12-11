@@ -24,6 +24,7 @@ from rasterio.transform import Affine, from_origin
 from rasterio.warp import transform_bounds
 from rasterio.windows import Window, from_bounds
 import requests
+from requests.adapters import HTTPAdapter
 import segmentation_models_pytorch as smp
 from shapely.geometry import Point
 from shapely.geometry.base import BaseGeometry
@@ -186,17 +187,27 @@ def fetch_esri_bounds(
         if cached is not None:
             return xy, cached
 
-        last_status = None
-        for attempt in range(4):
-            resp = session.get(tile_url.format(z=zoom, x=xy[0], y=xy[1]), timeout=timeout_s)
-            last_status = resp.status_code
-            if resp.ok:
-                arr = np.array(Image.open(io.BytesIO(resp.content)).convert("RGB"), dtype=np.uint8)
-                tile_cache.put(cache_key, arr)
-                return xy, arr
-            time.sleep(0.5 * (attempt + 1))
+        url = tile_url.format(z=zoom, x=xy[0], y=xy[1])
+        last_err = "unknown error"
+        for attempt in range(5):
+            try:
+                kwargs: dict[str, Any] = {"timeout": timeout_s}
+                if attempt > 0:
+                    kwargs["headers"] = {"Connection": "close"}
+                resp = session.get(url, **kwargs)
+                if resp.ok:
+                    arr = np.array(Image.open(io.BytesIO(resp.content)).convert("RGB"), dtype=np.uint8)
+                    tile_cache.put(cache_key, arr)
+                    return xy, arr
+                last_err = f"HTTP {resp.status_code}"
+                if resp.status_code == 404:
+                    break
+            except (requests.RequestException, OSError) as exc:
+                last_err = str(exc)
 
-        raise RuntimeError(f"Failed fetching Esri tile {xy} at zoom {zoom} (HTTP {last_status}).")
+            time.sleep(min(4.0, 0.35 * (2**attempt)))
+
+        raise RuntimeError(f"Failed fetching Esri tile {xy} at zoom {zoom} ({last_err}).")
 
     img = np.zeros(((y1 - y0 + 1) * 256, (x1 - x0 + 1) * 256, 3), dtype=np.uint8)
     step_every = max(1, total_tiles // 20)
@@ -380,6 +391,9 @@ class TreeDetectorService:
         self.meta: dict[str, Any] = {}
         self.load_error: str | None = None
         self.session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
         self.tile_cache = TileCache(max_entries=settings.tile_cache_size)
         self._infer_lock = threading.Lock()
         self._load_model_if_present()

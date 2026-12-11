@@ -3,161 +3,265 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tree Detection &amp; Canopy Counter</title>
+  <title>Tree Detection &amp; Field Monitor</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
     crossorigin=""
   />
-  <link
-    rel="stylesheet"
-    href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css"
-  />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
-  <div class="app-shell">
+<body class="mode-counter">
+  <header class="topbar">
+    <div class="brand">
+      <h1>Tree Detection &amp; Field Monitor</h1>
+      <span id="healthBadge" class="badge badge-warn">Checking...</span>
+    </div>
+
+    <nav class="mode-tabs" aria-label="Workspace mode">
+      <button id="tabCounter" type="button" class="tab-btn active" data-mode="counter">
+        Tree Counter
+      </button>
+      <button id="tabMonitor" type="button" class="tab-btn" data-mode="monitor">
+        Monitor Dashboard
+      </button>
+    </nav>
+
+    <form id="jumpForm" class="topbar-search">
+      <input
+        id="jumpInput"
+        type="text"
+        placeholder="Jump to lat, lon or place..."
+        aria-label="Jump to coordinates or place"
+      />
+      <button type="submit" class="btn btn-secondary">Go</button>
+    </form>
+  </header>
+
+  <div class="workspace">
+    <!-- Left Sidebar (switches between Counter controls and Monitor controls) -->
     <aside class="sidebar">
-      <header class="sidebar-header">
-        <div>
-          <h1>Tree Detection</h1>
-          <p class="subtitle">Draw or upload field polygons to count trees &amp; view heatmaps</p>
-        </div>
-        <span id="healthBadge" class="badge badge-warn" title="Backend status">Checking...</span>
-      </header>
-
       <section class="panel">
         <div class="panel-title-row">
-          <h2>1. Locate Area</h2>
+          <h2>Field Polygons</h2>
+          <button id="clearBtn" type="button" class="btn-link">Clear All</button>
         </div>
-        <form id="jumpForm" class="inline-form">
-          <input
-            id="jumpInput"
-            type="text"
-            placeholder="lat, lon (e.g. 12.9704, 77.5904) or place"
-            aria-label="Jump to coordinates or place"
-          />
-          <button type="submit" class="btn btn-secondary">Go</button>
-        </form>
-      </section>
-
-      <section class="panel">
-        <div class="panel-title-row">
-          <h2>2. Field Polygons</h2>
-          <button id="clearBtn" type="button" class="btn-link">Clear</button>
-        </div>
-        <p class="hint">
-          Use the polygon/rectangle tools on the map, or upload a <code>.geojson</code> file.
-        </p>
-
+        <p class="hint">Draw polygons on the map or upload a <code>.geojson</code> file.</p>
         <label class="file-drop" for="geojsonFile">
           <input id="geojsonFile" type="file" accept=".geojson,.json,application/geo+json,application/json" />
           <span id="fileLabel">Choose GeoJSON file...</span>
         </label>
-
         <div class="polygon-summary" id="inputSummary">No polygons selected yet.</div>
+      </section>
 
-        <details class="advanced">
-          <summary>Parameters (using defaults unless changed)</summary>
+      <!-- Tree Counter Controls -->
+      <div id="counterControls" class="mode-panel">
+        <section class="panel">
+          <h2>Tree Detection</h2>
+          <details class="advanced">
+            <summary>Parameters (defaults unless changed)</summary>
+            <div class="param-grid">
+              <label>Threshold <input id="paramThreshold" type="number" step="0.01" min="0.01" max="0.99" placeholder="auto" /></label>
+              <label>Min dist (m) <input id="paramMinDist" type="number" step="0.1" min="0.1" placeholder="auto" /></label>
+              <label>Buffer (m) <input id="paramBuffer" type="number" step="1" min="0" max="200" placeholder="25" /></label>
+              <label>Zoom <input id="paramZoom" type="number" step="1" min="1" max="22" placeholder="18" /></label>
+            </div>
+            <label class="checkbox-row">
+              <input id="paramIncludeHeatmap" type="checkbox" checked />
+              Return PNG heatmap overlay
+            </label>
+          </details>
+          <button id="predictBtn" type="button" class="btn btn-primary" disabled>Count Trees</button>
+          <div id="counterStatus" class="status-msg" role="status"></div>
+          <div id="counterProgress" class="progress-panel hidden" aria-live="polite">
+            <div class="progress-head">
+              <span class="progress-stage">Preparing...</span>
+              <span class="progress-pct">0%</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill"></div></div>
+            <ul class="progress-log"></ul>
+          </div>
+        </section>
+
+        <section id="counterResults" class="panel hidden">
+          <div class="panel-title-row">
+            <h2>Detection Results</h2>
+            <div class="export-links">
+              <button id="downloadTreesBtn" type="button" class="btn-link">Trees JSON</button>
+              <button id="downloadPolysBtn" type="button" class="btn-link">Plots JSON</button>
+            </div>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Total Trees</span>
+              <strong id="totalTreesVal" class="kpi-value">0</strong>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Plots</span>
+              <strong id="totalPlotsVal" class="kpi-value">0</strong>
+            </div>
+          </div>
+          <div class="layer-controls">
+            <label class="checkbox-row"><input id="toggleHeatmap" type="checkbox" checked /> Show Heatmap</label>
+            <label class="checkbox-row"><input id="toggleTrees" type="checkbox" checked /> Show Tree Dots</label>
+            <label class="slider-row">Opacity <input id="counterOpacity" type="range" min="0" max="1" step="0.05" value="0.85" /></label>
+          </div>
+          <div id="counterPlotsList" class="plots-list"></div>
+          <details class="json-viewer">
+            <summary>Inspect API JSON Response</summary>
+            <div class="json-actions"><button id="copyJsonBtn" type="button" class="btn-link">Copy JSON</button></div>
+            <pre id="jsonOutput"></pre>
+          </details>
+        </section>
+      </div>
+
+      <!-- Monitor Controls -->
+      <div id="monitorControls" class="mode-panel hidden">
+        <section class="panel">
+          <h2>Satellite Monitoring</h2>
+          <p class="hint">Sentinel-2 L2A, Sentinel-1 RTC, Landsat C2 L2 &amp; CHIRPS (Open-Meteo fallback).</p>
+          <div class="preset-row">
+            <button type="button" class="preset-btn" data-days="90">3M</button>
+            <button type="button" class="preset-btn active" data-days="180">6M</button>
+            <button type="button" class="preset-btn" data-days="365">1Y</button>
+          </div>
           <div class="param-grid">
-            <label>
-              Threshold
-              <input id="paramThreshold" type="number" step="0.01" min="0.01" max="0.99" placeholder="auto" />
-            </label>
-            <label>
-              Min dist (m)
-              <input id="paramMinDist" type="number" step="0.1" min="0.1" placeholder="auto" />
-            </label>
-            <label>
-              Buffer (m)
-              <input id="paramBuffer" type="number" step="1" min="0" max="200" placeholder="25" />
-            </label>
-            <label>
-              Zoom
-              <input id="paramZoom" type="number" step="1" min="1" max="22" placeholder="18" />
-            </label>
+            <label>Start date <input id="monStartDate" type="date" /></label>
+            <label>End date <input id="monEndDate" type="date" /></label>
+            <label>Max cloud % <input id="monMaxCloud" type="number" min="5" max="100" step="5" value="60" /></label>
           </div>
           <label class="checkbox-row">
-            <input id="paramIncludeHeatmap" type="checkbox" checked />
-            Return PNG heatmap overlay
+            <input id="monUseTrees" type="checkbox" checked />
+            Crown-mask using detected trees
           </label>
-        </details>
-
-        <button id="predictBtn" type="button" class="btn btn-primary" disabled>
-          Count Trees
-        </button>
-        <div id="statusMsg" class="status-msg" role="status"></div>
-        <div id="progressPanel" class="progress-panel hidden" aria-live="polite">
-          <div class="progress-head">
-            <span id="progressStage">Preparing...</span>
-            <span id="progressPct">0%</span>
+          <button id="monitorBtn" type="button" class="btn btn-primary" disabled>Run Monitoring</button>
+          <div id="monitorStatus" class="status-msg" role="status"></div>
+          <div id="monitorProgress" class="progress-panel hidden" aria-live="polite">
+            <div class="progress-head">
+              <span class="progress-stage">Preparing...</span>
+              <span class="progress-pct">0%</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill"></div></div>
+            <ul class="progress-log"></ul>
           </div>
-          <div class="progress-track">
-            <div id="progressFill" class="progress-fill"></div>
-          </div>
-          <ul id="progressLog" class="progress-log"></ul>
-        </div>
-      </section>
+        </section>
 
-      <section id="resultsSection" class="panel hidden">
-        <div class="panel-title-row">
-          <h2>3. Results</h2>
-          <div class="export-links">
-            <button id="downloadTreesBtn" type="button" class="btn-link">Trees JSON</button>
-            <button id="downloadPolysBtn" type="button" class="btn-link">Plots JSON</button>
+        <section id="monitorPlotsPanel" class="panel hidden">
+          <div class="panel-title-row">
+            <h2>Monitored Plots</h2>
+            <button id="downloadMonitorBtn" type="button" class="btn-link">Export JSON</button>
           </div>
-        </div>
-
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <span class="kpi-label">Total Trees</span>
-            <strong id="totalTreesVal" class="kpi-value">0</strong>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Plots</span>
-            <strong id="totalPlotsVal" class="kpi-value">0</strong>
-          </div>
-        </div>
-
-        <div class="layer-controls">
-          <label class="checkbox-row">
-            <input id="toggleHeatmap" type="checkbox" checked />
-            Show Heatmap
-          </label>
-          <label class="checkbox-row">
-            <input id="toggleTrees" type="checkbox" checked />
-            Show Tree Dots
-          </label>
-          <label class="slider-row">
-            Heatmap Opacity
-            <input id="opacitySlider" type="range" min="0" max="1" step="0.05" value="0.85" />
-          </label>
-        </div>
-
-        <div id="plotsList" class="plots-list"></div>
-
-        <details class="json-viewer">
-          <summary>Inspect API JSON Response</summary>
-          <div class="json-actions">
-            <button id="copyJsonBtn" type="button" class="btn-link">Copy full JSON</button>
-          </div>
-          <pre id="jsonOutput"></pre>
-        </details>
-      </section>
+          <div id="monitorPlotsList" class="plots-list"></div>
+        </section>
+      </div>
     </aside>
 
-    <main class="map-wrap">
-      <div id="map"></div>
+    <!-- Main Right Area: Map + Monitoring Dashboard Grid -->
+    <main class="main-stage">
+      <div id="monitorKpiStrip" class="kpi-strip hidden">
+        <div class="kpi-tile">
+          <span class="kpi-label">Plot Status</span>
+          <strong id="kpiStatus">—</strong>
+          <small id="kpiMeta">—</small>
+        </div>
+        <div class="kpi-tile">
+          <span class="kpi-label">Sentinel-2 NDVI</span>
+          <strong id="kpiNdvi">—</strong>
+          <small id="kpiTreeNdvi">Tree-masked: —</small>
+        </div>
+        <div class="kpi-tile">
+          <span class="kpi-label">Chlorophyll NDRE</span>
+          <strong id="kpiNdre">—</strong>
+          <small>Red-Edge (B05)</small>
+        </div>
+        <div class="kpi-tile">
+          <span class="kpi-label">Moisture NDMI</span>
+          <strong id="kpiNdmi">—</strong>
+          <small>SWIR Canopy Water</small>
+        </div>
+        <div class="kpi-tile">
+          <span class="kpi-label">Sentinel-1 RVI</span>
+          <strong id="kpiRvi">—</strong>
+          <small id="kpiVh">VH: —</small>
+        </div>
+        <div class="kpi-tile">
+          <span class="kpi-label">LST &amp; 30d Rain</span>
+          <strong id="kpiRain">—</strong>
+          <small id="kpiLst">Landsat LST: —</small>
+        </div>
+      </div>
+
+      <div class="stage-middle">
+        <div class="map-wrap">
+          <div id="map"></div>
+        </div>
+
+        <section id="monitorAlertsPanel" class="panel alerts-panel hidden">
+          <div class="panel-title-row">
+            <h2>Health Alerts &amp; Map Overlay</h2>
+            <span id="rainSourceBadge" class="badge badge-warn">—</span>
+          </div>
+          <div class="overlay-bar">
+            <label>
+              Map Layer
+              <select id="indexOverlaySelect">
+                <option value="ndvi">Latest Sentinel-2 NDVI</option>
+                <option value="ndre">Latest Sentinel-2 NDRE</option>
+                <option value="ndmi">Latest Sentinel-2 NDMI</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+            <label>
+              Opacity
+              <input id="monitorOpacity" type="range" min="0" max="1" step="0.05" value="0.80" />
+            </label>
+          </div>
+          <div id="alertsList" class="alerts-list"></div>
+        </section>
+      </div>
+
+      <div id="monitorChartsGrid" class="charts-grid hidden">
+        <section class="panel chart-card">
+          <div class="panel-title-row">
+            <h2>Optical Canopy Health (Sentinel-2)</h2>
+            <small id="s2CountLabel">0 scenes</small>
+          </div>
+          <div class="chart-box"><canvas id="chartOptical"></canvas></div>
+        </section>
+
+        <section class="panel chart-card">
+          <div class="panel-title-row">
+            <h2>Radar Structure &amp; Thermal (S1 + Landsat)</h2>
+            <small id="s1LsCountLabel">0 S1 / 0 LS</small>
+          </div>
+          <div class="chart-box"><canvas id="chartRadarThermal"></canvas></div>
+        </section>
+
+        <section class="panel chart-card">
+          <div class="panel-title-row">
+            <h2>Daily Rainfall (CHIRPS / Open-Meteo)</h2>
+            <small id="rainTotalLabel">0 mm</small>
+          </div>
+          <div class="chart-box"><canvas id="chartRainfall"></canvas></div>
+        </section>
+      </div>
     </main>
   </div>
 
   <script
+    defer
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
     crossorigin=""
   ></script>
-  <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
-  <script src="app.js"></script>
+  <script defer src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script defer src="js/sse.js"></script>
+  <script defer src="js/map.js"></script>
+  <script defer src="js/counter.js"></script>
+  <script defer src="js/monitor.js"></script>
+  <script defer src="js/main.js"></script>
 </body>
 </html>

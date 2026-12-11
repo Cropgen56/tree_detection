@@ -13,6 +13,11 @@ DEFAULT_TILE_URL = (
 )
 
 
+DEFAULT_PC_STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
+DEFAULT_CLIMATESERV_URL = "https://climateserv.servirglobal.net/api"
+DEFAULT_OPEN_METEO_URL = "https://archive-api.open-meteo.com/v1/archive"
+
+
 def _env_int(name: str, default: int) -> int:
     val = os.getenv(name)
     return int(val) if val is not None and val != "" else default
@@ -41,6 +46,14 @@ class Settings:
     tile_cache_size: int = _env_int("TREE_TILE_CACHE_SIZE", 2048)
     heatmap_max_dim: int = _env_int("TREE_HEATMAP_MAX_DIM", 1024)
     request_timeout_s: float = _env_float("TREE_REQUEST_TIMEOUT_S", 30.0)
+    pc_stac_url: str = os.getenv("PC_STAC_URL", DEFAULT_PC_STAC_URL)
+    climateserv_url: str = os.getenv("CLIMATESERV_URL", DEFAULT_CLIMATESERV_URL)
+    open_meteo_url: str = os.getenv("OPEN_METEO_URL", DEFAULT_OPEN_METEO_URL)
+    monitor_default_days: int = _env_int("MONITOR_DEFAULT_DAYS", 180)
+    monitor_max_s2_scenes: int = _env_int("MONITOR_MAX_S2_SCENES", 24)
+    monitor_max_s1_scenes: int = _env_int("MONITOR_MAX_S1_SCENES", 24)
+    monitor_max_landsat_scenes: int = _env_int("MONITOR_MAX_LANDSAT_SCENES", 12)
+    monitor_overlay_max_dim: int = _env_int("MONITOR_OVERLAY_MAX_DIM", 512)
 
 
 def get_settings() -> Settings:

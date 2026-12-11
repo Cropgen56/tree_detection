@@ -84,6 +84,63 @@ class PredictResponse(BaseModel):
     trees: dict[str, Any]
 
 
+class MonitorRequest(BaseModel):
+    """JSON body for multi-sensor plot monitoring."""
+
+    geojson: dict[str, Any]
+    trees: dict[str, Any] | None = Field(default=None, description="Optional GeoJSON FeatureCollection of detected trees for crown-masked indices.")
+    start_date: str | None = Field(default=None, description="ISO YYYY-MM-DD start date (defaults to 6 months before end_date).")
+    end_date: str | None = Field(default=None, description="ISO YYYY-MM-DD end date (defaults to today).")
+    max_cloud_pct: int = Field(default=60, ge=5, le=100, description="Max STAC scene cloud cover percentage.")
+
+
+class MonitorAlert(BaseModel):
+    """Explainable health or anomaly alert for a monitored plot."""
+
+    severity: str
+    code: str
+    title: str
+    detail: str
+
+
+class IndexOverlay(BaseModel):
+    """Transparent spatial index PNG overlay aligned to WGS84 bounding box."""
+
+    index_name: str
+    date: str
+    content_type: str = "image/png"
+    image_base64: str
+    bounds_4326: list[float]
+    width: int
+    height: int
+    vmin: float
+    vmax: float
+
+
+class MonitorPlotResult(BaseModel):
+    """Time-series, summary KPIs, alerts, and overlays for one plot."""
+
+    poly_id: int
+    properties: dict[str, Any] = Field(default_factory=dict)
+    status: str
+    summary: dict[str, Any]
+    alerts: list[MonitorAlert]
+    sentinel2: list[dict[str, Any]]
+    sentinel1: list[dict[str, Any]]
+    landsat: list[dict[str, Any]]
+    rainfall: dict[str, Any]
+    overlays: dict[str, IndexOverlay] = Field(default_factory=dict)
+
+
+class MonitorResponse(BaseModel):
+    """Multi-sensor monitoring response across all input polygons."""
+
+    start_date: str
+    end_date: str
+    plots: list[MonitorPlotResult]
+    polygons: dict[str, Any]
+
+
 class HealthResponse(BaseModel):
     """Service health and model status."""
 

@@ -71,7 +71,7 @@ def _mock_tile_session(service, color: tuple[int, int, int] = (40, 110, 50)):
     png_bytes = _make_png_bytes(color=color)
     mock_get = MagicMock()
 
-    def fake_get(url, timeout=30.0):
+    def fake_get(url, timeout=30.0, **kwargs):
         resp = MagicMock()
         resp.ok = True
         resp.status_code = 200
@@ -284,8 +284,9 @@ def test_ui_static_routes_and_docs(tmp_path: Path):
         r_css = client.get("/styles.css")
         assert r_css.status_code == 200
 
-        r_js = client.get("/app.js")
-        assert r_js.status_code == 200
+        for js_path in ("/js/sse.js", "/js/map.js", "/js/counter.js", "/js/monitor.js", "/js/main.js"):
+            r_js = client.get(js_path)
+            assert r_js.status_code == 200
 
         r_docs = client.get("/docs")
         assert r_docs.status_code == 200
@@ -367,3 +368,33 @@ def test_predict_stream_errors(tmp_path: Path):
         err_events = [data for name, data in events if name == "error"]
         assert len(err_events) == 1
         assert err_events[0]["status_code"] == 400
+
+
+def test_esri_tile_retries_on_remote_disconnected(tmp_path: Path):
+    import requests
+    from app.inference import TileCache, fetch_esri_bounds
+
+    png_bytes = _make_png_bytes()
+    calls = {"n": 0}
+    session = MagicMock()
+
+    def flaky_get(url, timeout=30.0, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise requests.exceptions.ConnectionError("Remote end closed connection without response")
+        resp = MagicMock()
+        resp.ok = True
+        resp.status_code = 200
+        resp.content = png_bytes
+        return resp
+
+    session.get.side_effect = flaky_get
+    img, _, _ = fetch_esri_bounds(
+        bounds_3857=(8637200.0, 1456300.0, 8637250.0, 1456350.0),
+        zoom=18,
+        tile_url="https://example.test/{z}/{y}/{x}",
+        session=session,
+        tile_cache=TileCache(max_entries=32),
+    )
+    assert img.shape[2] == 3
+    assert calls["n"] >= 2
