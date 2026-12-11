@@ -1,0 +1,21 @@
+# Python / test artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environments & secrets
+.venv/
+venv/
+.env
+
+# Model weights (keep checkpoints/.gitkeep tracked)
+checkpoints/*.pt
+checkpoints/*.pth
+checkpoints/*.ckpt
+checkpoints/*.safetensors
+
+# macOS
+.DS_Store

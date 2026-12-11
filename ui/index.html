@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tree Detection &amp; Canopy Counter</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <header class="sidebar-header">
+        <div>
+          <h1>Tree Detection</h1>
+          <p class="subtitle">Draw or upload field polygons to count trees &amp; view heatmaps</p>
+        </div>
+        <span id="healthBadge" class="badge badge-warn" title="Backend status">Checking...</span>
+      </header>
+
+      <section class="panel">
+        <div class="panel-title-row">
+          <h2>1. Locate Area</h2>
+        </div>
+        <form id="jumpForm" class="inline-form">
+          <input
+            id="jumpInput"
+            type="text"
+            placeholder="lat, lon (e.g. 12.9704, 77.5904) or place"
+            aria-label="Jump to coordinates or place"
+          />
+          <button type="submit" class="btn btn-secondary">Go</button>
+        </form>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title-row">
+          <h2>2. Field Polygons</h2>
+          <button id="clearBtn" type="button" class="btn-link">Clear</button>
+        </div>
+        <p class="hint">
+          Use the polygon/rectangle tools on the map, or upload a <code>.geojson</code> file.
+        </p>
+
+        <label class="file-drop" for="geojsonFile">
+          <input id="geojsonFile" type="file" accept=".geojson,.json,application/geo+json,application/json" />
+          <span id="fileLabel">Choose GeoJSON file...</span>
+        </label>
+
+        <div class="polygon-summary" id="inputSummary">No polygons selected yet.</div>
+
+        <details class="advanced">
+          <summary>Parameters (using defaults unless changed)</summary>
+          <div class="param-grid">
+            <label>
+              Threshold
+              <input id="paramThreshold" type="number" step="0.01" min="0.01" max="0.99" placeholder="auto" />
+            </label>
+            <label>
+              Min dist (m)
+              <input id="paramMinDist" type="number" step="0.1" min="0.1" placeholder="auto" />
+            </label>
+            <label>
+              Buffer (m)
+              <input id="paramBuffer" type="number" step="1" min="0" max="200" placeholder="25" />
+            </label>
+            <label>
+              Zoom
+              <input id="paramZoom" type="number" step="1" min="1" max="22" placeholder="18" />
+            </label>
+          </div>
+          <label class="checkbox-row">
+            <input id="paramIncludeHeatmap" type="checkbox" checked />
+            Return PNG heatmap overlay
+          </label>
+        </details>
+
+        <button id="predictBtn" type="button" class="btn btn-primary" disabled>
+          Count Trees
+        </button>
+        <div id="statusMsg" class="status-msg" role="status"></div>
+      </section>
+
+      <section id="resultsSection" class="panel hidden">
+        <div class="panel-title-row">
+          <h2>3. Results</h2>
+          <div class="export-links">
+            <button id="downloadTreesBtn" type="button" class="btn-link">Trees JSON</button>
+            <button id="downloadPolysBtn" type="button" class="btn-link">Plots JSON</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Total Trees</span>
+            <strong id="totalTreesVal" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Plots</span>
+            <strong id="totalPlotsVal" class="kpi-value">0</strong>
+          </div>
+        </div>
+
+        <div class="layer-controls">
+          <label class="checkbox-row">
+            <input id="toggleHeatmap" type="checkbox" checked />
+            Show Heatmap
+          </label>
+          <label class="checkbox-row">
+            <input id="toggleTrees" type="checkbox" checked />
+            Show Tree Dots
+          </label>
+          <label class="slider-row">
+            Heatmap Opacity
+            <input id="opacitySlider" type="range" min="0" max="1" step="0.05" value="0.85" />
+          </label>
+        </div>
+
+        <div id="plotsList" class="plots-list"></div>
+
+        <details class="json-viewer">
+          <summary>Inspect API JSON Response</summary>
+          <div class="json-actions">
+            <button id="copyJsonBtn" type="button" class="btn-link">Copy full JSON</button>
+          </div>
+          <pre id="jsonOutput"></pre>
+        </details>
+      </section>
+    </aside>
+
+    <main class="map-wrap">
+      <div id="map"></div>
+    </main>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
