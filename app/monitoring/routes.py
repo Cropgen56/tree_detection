@@ -140,7 +140,7 @@ async def monitor_upload(
     max_cloud_pct: int = Query(default=60, ge=5, le=100, description="Max STAC scene cloud cover %."),
 ) -> MonitorResponse:
     service: MonitorService = request.app.state.monitor
-    items_4326 = extract_features_from_upload(await file.read())
+    items_4326 = extract_features_from_upload(await file.read(), filename=file.filename)
     trees_by_plot = extract_tree_points_by_plot(json.loads(trees_json) if trees_json else None)
     s_dt, e_dt = resolve_date_range(start_date, end_date, default_days=service.settings.monitor_default_days)
     plots = service.monitor_plots(
@@ -162,7 +162,7 @@ async def monitor_upload_stream(
     max_cloud_pct: int = Query(default=60, ge=5, le=100, description="Max STAC scene cloud cover %."),
 ) -> StreamingResponse:
     service: MonitorService = request.app.state.monitor
-    items_4326 = extract_features_from_upload(await file.read())
+    items_4326 = extract_features_from_upload(await file.read(), filename=file.filename)
     s_dt, e_dt = resolve_date_range(start_date, end_date, default_days=service.settings.monitor_default_days)
 
     def worker(emit):

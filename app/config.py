@@ -7,6 +7,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CKPT_PATH = BASE_DIR / "checkpoints" / "best.pt"
+DEFAULT_CHECKPOINTS_DIR = BASE_DIR / "checkpoints"
 DEFAULT_TILE_URL = (
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/"
     "MapServer/tile/{z}/{y}/{x}?blankTile=false"
@@ -33,11 +34,15 @@ class Settings:
     """Server and inference configuration loaded from environment variables."""
 
     ckpt_path: str = os.getenv("TREE_MODEL_CKPT", str(DEFAULT_CKPT_PATH))
+    checkpoints_dir: str = os.getenv("TREE_CHECKPOINTS_DIR", str(DEFAULT_CHECKPOINTS_DIR))
+    default_model: str = os.getenv("TREE_DEFAULT_MODEL", "")
     device: str = os.getenv("TREE_DEVICE", "")
     esri_tile_url: str = os.getenv("TREE_ESRI_TILE_URL", DEFAULT_TILE_URL)
     default_zoom: int = _env_int("TREE_DEFAULT_ZOOM", 18)
     default_threshold: float = _env_float("TREE_DEFAULT_THRESHOLD", 0.35)
     default_min_dist_m: float = _env_float("TREE_DEFAULT_MIN_DIST_M", 2.5)
+    default_gsd: float = _env_float("TREE_DEFAULT_GSD", 0.30)
+    default_max_pixels: int = _env_int("TREE_MAX_PIXELS", 12_000_000)
     tile_size: int = _env_int("TREE_TILE_SIZE", 256)
     overlap: int = _env_int("TREE_OVERLAP", 64)
     buffer_m: float = _env_float("TREE_BUFFER_M", 25.0)

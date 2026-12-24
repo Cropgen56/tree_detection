@@ -6,25 +6,56 @@ window.TreeApp.initCounter = function initCounter(ctx) {
   const predictBtn = document.getElementById("predictBtn");
   const statusEl = document.getElementById("counterStatus");
   const resultsEl = document.getElementById("counterResults");
+  const resultModelRow = document.getElementById("resultModelRow");
+  const resultModelBadge = document.getElementById("resultModelBadge");
   const totalTreesVal = document.getElementById("totalTreesVal");
   const totalPlotsVal = document.getElementById("totalPlotsVal");
+  const crownDiamCard = document.getElementById("crownDiamCard");
+  const crownAreaCard = document.getElementById("crownAreaCard");
+  const meanDiamVal = document.getElementById("meanDiamVal");
+  const totalAreaVal = document.getElementById("totalAreaVal");
   const plotsList = document.getElementById("counterPlotsList");
   const jsonOutput = document.getElementById("jsonOutput");
   const copyJsonBtn = document.getElementById("copyJsonBtn");
+  const downloadCrownsBtn = document.getElementById("downloadCrownsBtn");
   const downloadTreesBtn = document.getElementById("downloadTreesBtn");
   const downloadPolysBtn = document.getElementById("downloadPolysBtn");
 
+  const paramModel = document.getElementById("paramModel");
   const paramThreshold = document.getElementById("paramThreshold");
   const paramMinDist = document.getElementById("paramMinDist");
+  const paramGsd = document.getElementById("paramGsd");
   const paramBuffer = document.getElementById("paramBuffer");
   const paramZoom = document.getElementById("paramZoom");
   const paramIncludeHeatmap = document.getElementById("paramIncludeHeatmap");
+  const paramIncludeCrowns = document.getElementById("paramIncludeCrowns");
 
+  const toggleCrowns = document.getElementById("toggleCrowns");
   const toggleHeatmap = document.getElementById("toggleHeatmap");
   const toggleTrees = document.getElementById("toggleTrees");
   const opacitySlider = document.getElementById("counterOpacity");
 
   let heatmapOverlays = [];
+  let modelsByName = {};
+
+  function applyPlaceholders(meta) {
+    paramThreshold.placeholder = "auto";
+    paramMinDist.placeholder = "auto";
+    paramGsd.placeholder = "auto";
+    paramZoom.placeholder = "18";
+    const thr = meta?.metrics?.threshold ?? meta?.thr;
+    if (thr !== undefined) paramThreshold.placeholder = Number(thr).toFixed(2);
+    if (meta?.zoom !== undefined) paramZoom.placeholder = String(meta.zoom);
+    if (meta?.gsd !== undefined) paramGsd.placeholder = Number(meta.gsd).toFixed(2);
+    if (meta?.model_type === "crown" && meta?.min_dist !== undefined) {
+      paramMinDist.placeholder = Number(meta.min_dist).toFixed(1);
+    }
+  }
+
+  paramModel.addEventListener("change", () => {
+    const info = modelsByName[paramModel.value];
+    if (info?.model_meta) applyPlaceholders(info.model_meta);
+  });
 
   const progress = createProgressController(
     document.getElementById("counterProgress"),
@@ -55,17 +86,25 @@ window.TreeApp.initCounter = function initCounter(ctx) {
 
   function buildQueryString() {
     const params = new URLSearchParams();
+    if (paramModel.value !== "") params.set("model", paramModel.value);
     if (paramThreshold.value !== "") params.set("threshold", paramThreshold.value);
     if (paramMinDist.value !== "") params.set("min_dist_m", paramMinDist.value);
+    if (paramGsd.value !== "") params.set("gsd", paramGsd.value);
     if (paramBuffer.value !== "") params.set("buffer_m", paramBuffer.value);
     if (paramZoom.value !== "") params.set("zoom", paramZoom.value);
     params.set("include_heatmap", paramIncludeHeatmap.checked ? "true" : "false");
+    params.set("include_crowns", paramIncludeCrowns.checked ? "true" : "false");
     const qs = params.toString();
     return qs ? `?${qs}` : "";
   }
 
   function syncLayers() {
-    const { map, heatmapGroup, treesGroup } = mapCtrl;
+    const { map, crownsGroup, heatmapGroup, treesGroup } = mapCtrl;
+    if (toggleCrowns.checked) {
+      if (!map.hasLayer(crownsGroup)) map.addLayer(crownsGroup);
+    } else if (map.hasLayer(crownsGroup)) {
+      map.removeLayer(crownsGroup);
+    }
     if (toggleHeatmap.checked) {
       if (!map.hasLayer(heatmapGroup)) map.addLayer(heatmapGroup);
     } else if (map.hasLayer(heatmapGroup)) {
@@ -86,6 +125,21 @@ window.TreeApp.initCounter = function initCounter(ctx) {
 
     totalTreesVal.textContent = String(data.total_tree_count);
     totalPlotsVal.textContent = String(data.plots.length);
+
+    const modelName = data.model_name || data.params_used?.model_name || "unknown";
+    const modelType = data.model_type || data.params_used?.model_type || "";
+    resultModelBadge.textContent = modelType ? `${modelName} · ${modelType}` : modelName;
+    resultModelBadge.className = "badge " + (modelType === "crown" ? "badge-ok" : "badge-warn");
+    resultModelRow.classList.remove("hidden");
+
+    const hasCrowns = data.model_type === "crown";
+    crownDiamCard.classList.toggle("hidden", !hasCrowns);
+    crownAreaCard.classList.toggle("hidden", !hasCrowns);
+    downloadCrownsBtn.classList.toggle("hidden", !data.crowns?.features?.length);
+    if (hasCrowns) {
+      meanDiamVal.textContent = data.mean_diameter_m != null ? `${Number(data.mean_diameter_m).toFixed(2)} m` : "—";
+      totalAreaVal.textContent = data.total_crown_area_m2 != null ? `${Number(data.total_crown_area_m2).toFixed(0)} m²` : "—";
+    }
 
     if (mapCtrl.drawnItems.getLayers().length === 0 && data.polygons?.features?.length) {
       L.geoJSON(data.polygons, {
@@ -116,7 +170,10 @@ window.TreeApp.initCounter = function initCounter(ctx) {
 
       const item = document.createElement("div");
       item.className = "plot-item";
-      item.innerHTML = `<span>${escapeHtml(label)}</span><span class="plot-count">${plot.tree_count} trees</span>`;
+      const sub = plot.mean_diameter_m != null
+        ? ` • Ø ${Number(plot.mean_diameter_m).toFixed(2)} m`
+        : "";
+      item.innerHTML = `<span>${escapeHtml(label)}${escapeHtml(sub)}</span><span class="plot-count">${plot.tree_count} trees</span>`;
       item.addEventListener("click", () => {
         if (overlayBounds) {
           mapCtrl.map.fitBounds(overlayBounds, { padding: [30, 30], maxZoom: 19 });
@@ -127,6 +184,7 @@ window.TreeApp.initCounter = function initCounter(ctx) {
       plotsList.appendChild(item);
     });
 
+    mapCtrl.renderCrowns(data.crowns);
     mapCtrl.renderTreeDots(data.trees);
     syncLayers();
     mapCtrl.fitPolygons();
@@ -137,10 +195,18 @@ window.TreeApp.initCounter = function initCounter(ctx) {
         p.heatmap.image_base64 = `<base64 PNG, ${p.heatmap.image_base64.length} chars>`;
       }
     });
+    if (preview.crowns?.features?.length > 25) {
+      preview.crowns = {
+        type: "FeatureCollection",
+        features_count: preview.crowns.features.length,
+        note: "Truncated in preview; use Crowns download for full GeoJSON.",
+      };
+    }
     jsonOutput.textContent = JSON.stringify(preview, null, 2);
     resultsEl.classList.remove("hidden");
   }
 
+  toggleCrowns.addEventListener("change", syncLayers);
   toggleHeatmap.addEventListener("change", syncLayers);
   toggleTrees.addEventListener("change", syncLayers);
   opacitySlider.addEventListener("input", () => {
@@ -168,9 +234,10 @@ window.TreeApp.initCounter = function initCounter(ctx) {
         });
       }
       const body = await consumeSseStream(resp, (evt) => progress.update(evt));
-      progress.finish(true, `Done — ${body.total_tree_count} trees detected`);
+      const usedLabel = body.model_name ? `${body.model_name} (${body.model_type})` : body.model_type;
+      progress.finish(true, `Done — ${body.total_tree_count} trees via ${usedLabel}`);
       renderResults(body);
-      setStatus(`Done — detected ${body.total_tree_count} trees.`, "ok");
+      setStatus(`Done — detected ${body.total_tree_count} trees using ${usedLabel}.`, "ok");
     } catch (err) {
       progress.finish(false, `Failed: ${err.message}`);
       setStatus(`Error: ${err.message}`, "error");
@@ -195,6 +262,9 @@ window.TreeApp.initCounter = function initCounter(ctx) {
     URL.revokeObjectURL(url);
   }
 
+  downloadCrownsBtn.addEventListener("click", () => {
+    if (state.lastPredictResponse?.crowns) downloadJson("predicted_crowns.geojson", state.lastPredictResponse.crowns);
+  });
   downloadTreesBtn.addEventListener("click", () => {
     if (state.lastPredictResponse?.trees) downloadJson("predicted_trees.geojson", state.lastPredictResponse.trees);
   });
@@ -204,16 +274,40 @@ window.TreeApp.initCounter = function initCounter(ctx) {
 
   return {
     setHealthPlaceholders(meta) {
-      if (meta?.thr !== undefined) paramThreshold.placeholder = Number(meta.thr).toFixed(2);
-      if (meta?.zoom !== undefined) paramZoom.placeholder = String(meta.zoom);
+      applyPlaceholders(meta);
+    },
+    setModels(models, defaultName) {
+      modelsByName = {};
+      paramModel.innerHTML = "";
+      if (!models?.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No .pt checkpoints found";
+        paramModel.appendChild(opt);
+        paramModel.disabled = true;
+        return;
+      }
+      paramModel.disabled = false;
+      models.forEach((m) => {
+        modelsByName[m.name] = m;
+        const opt = document.createElement("option");
+        opt.value = m.name;
+        const tag = m.model_loaded ? m.model_type : "load error";
+        opt.textContent = `${m.name} (${tag})`;
+        if (m.name === defaultName) opt.selected = true;
+        paramModel.appendChild(opt);
+      });
+      const chosen = modelsByName[paramModel.value];
+      if (chosen?.model_meta) applyPlaceholders(chosen.model_meta);
     },
     setEnabled(hasInput) {
-      predictBtn.disabled = !hasInput;
+      predictBtn.disabled = !hasInput || paramModel.disabled;
     },
     setStatus,
     reset() {
       heatmapOverlays = [];
       resultsEl.classList.add("hidden");
+      resultModelRow.classList.add("hidden");
       progress.hide();
       setStatus("");
     },

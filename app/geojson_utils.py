@@ -5,6 +5,9 @@ from __future__ import annotations
 from datetime import date, timedelta
 import io
 import json
+import os
+from pathlib import Path
+import tempfile
 from typing import Any
 
 from fastapi import HTTPException
@@ -53,16 +56,36 @@ def extract_features_from_geojson(payload: dict[str, Any]) -> list[tuple[BaseGeo
     return parsed
 
 
-def extract_features_from_upload(raw_bytes: bytes) -> list[tuple[BaseGeometry, dict[str, Any]]]:
-    """Read an uploaded GeoJSON file, normalizing any declared CRS to EPSG:4326."""
-    try:
-        gdf = gpd.read_file(io.BytesIO(raw_bytes))
-    except Exception:
+def extract_features_from_upload(
+    raw_bytes: bytes,
+    filename: str | None = None,
+    layer: str | None = None,
+) -> list[tuple[BaseGeometry, dict[str, Any]]]:
+    """Read an uploaded GeoJSON or GeoPackage file, normalizing any declared CRS to EPSG:4326."""
+    suffix = Path(filename).suffix.lower() if filename else ""
+    read_kwargs: dict[str, Any] = {"layer": layer} if layer else {}
+
+    if suffix == ".gpkg":
+        tmp_path = None
         try:
-            payload = json.loads(raw_bytes.decode("utf-8"))
+            with tempfile.NamedTemporaryFile(suffix=".gpkg", delete=False) as tmp:
+                tmp.write(raw_bytes)
+                tmp_path = tmp.name
+            gdf = gpd.read_file(tmp_path, **read_kwargs)
         except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"Could not parse uploaded GeoJSON: {exc}") from exc
-        return extract_features_from_geojson(payload)
+            raise HTTPException(status_code=422, detail=f"Could not parse uploaded GeoPackage: {exc}") from exc
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+    else:
+        try:
+            gdf = gpd.read_file(io.BytesIO(raw_bytes), **read_kwargs)
+        except Exception:
+            try:
+                payload = json.loads(raw_bytes.decode("utf-8"))
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=f"Could not parse uploaded vector file: {exc}") from exc
+            return extract_features_from_geojson(payload)
 
     if gdf.crs is None:
         gdf = gdf.set_crs("EPSG:4326")

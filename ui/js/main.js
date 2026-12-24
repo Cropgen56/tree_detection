@@ -15,6 +15,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const fileLabel = document.getElementById("fileLabel");
   const inputSummary = document.getElementById("inputSummary");
   const clearBtn = document.getElementById("clearBtn");
+  const reloadModelsBtn = document.getElementById("reloadModelsBtn");
 
   const tabCounter = document.getElementById("tabCounter");
   const tabMonitor = document.getElementById("tabMonitor");
@@ -75,7 +76,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   mapCtrl.map.on(L.Draw.Event.CREATED, (e) => {
     state.uploadedFile = null;
-    fileLabel.textContent = "Choose GeoJSON file...";
+    fileLabel.textContent = "Choose GeoJSON / GPKG file...";
     geojsonFileInput.value = "";
     mapCtrl.drawnItems.addLayer(e.layer);
     syncInputState();
@@ -104,8 +105,9 @@ window.addEventListener("DOMContentLoaded", () => {
     state.lastPredictResponse = null;
     state.lastMonitorResponse = null;
     geojsonFileInput.value = "";
-    fileLabel.textContent = "Choose GeoJSON file...";
+    fileLabel.textContent = "Choose GeoJSON / GPKG file...";
     mapCtrl.drawnItems.clearLayers();
+    mapCtrl.crownsGroup.clearLayers();
     mapCtrl.heatmapGroup.clearLayers();
     mapCtrl.treesGroup.clearLayers();
     counterCtrl.reset();
@@ -133,12 +135,23 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch {}
   });
 
+  async function loadModels() {
+    try {
+      const res = await fetch(`${apiBase}/models`);
+      const data = await res.json();
+      counterCtrl.setModels(data.models || [], data.default_model);
+    } catch {}
+    syncInputState();
+  }
+
   async function checkHealth() {
     try {
       const res = await fetch(`${apiBase}/health`);
       const data = await res.json();
       if (data.model_loaded) {
-        healthBadge.textContent = `Ready (${data.device})`;
+        const count = data.available_models?.length || 1;
+        const suffix = count > 1 ? `${count} models · ${data.device}` : `${data.model_type} · ${data.device}`;
+        healthBadge.textContent = `Ready (${suffix})`;
         healthBadge.className = "badge badge-ok";
         counterCtrl.setHealthPlaceholders(data.model_meta);
       } else {
@@ -149,7 +162,23 @@ window.addEventListener("DOMContentLoaded", () => {
       healthBadge.textContent = "Offline";
       healthBadge.className = "badge badge-err";
     }
+    await loadModels();
   }
+
+  reloadModelsBtn.addEventListener("click", async () => {
+    counterCtrl.setStatus("Reloading checkpoints...");
+    try {
+      const res = await fetch(`${apiBase}/reload`, { method: "POST" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      await checkHealth();
+      counterCtrl.setStatus("Reloaded models from checkpoints/.", "ok");
+    } catch (err) {
+      counterCtrl.setStatus(`Reload failed: ${err.message}`, "error");
+    }
+  });
 
   checkHealth();
   syncInputState();

@@ -48,10 +48,10 @@
           <h2>Field Polygons</h2>
           <button id="clearBtn" type="button" class="btn-link">Clear All</button>
         </div>
-        <p class="hint">Draw polygons on the map or upload a <code>.geojson</code> file.</p>
+        <p class="hint">Draw polygons on the map or upload a <code>.geojson</code> / <code>.gpkg</code> file.</p>
         <label class="file-drop" for="geojsonFile">
-          <input id="geojsonFile" type="file" accept=".geojson,.json,application/geo+json,application/json" />
-          <span id="fileLabel">Choose GeoJSON file...</span>
+          <input id="geojsonFile" type="file" accept=".geojson,.gpkg,.json,application/geo+json,application/json" />
+          <span id="fileLabel">Choose GeoJSON / GPKG file...</span>
         </label>
         <div class="polygon-summary" id="inputSummary">No polygons selected yet.</div>
       </section>
@@ -59,18 +59,30 @@
       <!-- Tree Counter Controls -->
       <div id="counterControls" class="mode-panel">
         <section class="panel">
-          <h2>Tree Detection</h2>
+          <div class="panel-title-row">
+            <h2>Tree Detection</h2>
+            <button id="reloadModelsBtn" type="button" class="btn-link" title="Rescan checkpoints/ folder">Reload models</button>
+          </div>
+          <label class="field-label" for="paramModel">
+            Model Checkpoint
+            <select id="paramModel"></select>
+          </label>
           <details class="advanced">
             <summary>Parameters (defaults unless changed)</summary>
             <div class="param-grid">
               <label>Threshold <input id="paramThreshold" type="number" step="0.01" min="0.01" max="0.99" placeholder="auto" /></label>
               <label>Min dist (m) <input id="paramMinDist" type="number" step="0.1" min="0.1" placeholder="auto" /></label>
+              <label>GSD (m/px) <input id="paramGsd" type="number" step="0.05" min="0.05" max="5" placeholder="auto" /></label>
               <label>Buffer (m) <input id="paramBuffer" type="number" step="1" min="0" max="200" placeholder="25" /></label>
               <label>Zoom <input id="paramZoom" type="number" step="1" min="1" max="22" placeholder="18" /></label>
             </div>
             <label class="checkbox-row">
               <input id="paramIncludeHeatmap" type="checkbox" checked />
               Return PNG heatmap overlay
+            </label>
+            <label class="checkbox-row">
+              <input id="paramIncludeCrowns" type="checkbox" checked />
+              Return crown circle polygons
             </label>
           </details>
           <button id="predictBtn" type="button" class="btn btn-primary" disabled>Count Trees</button>
@@ -89,9 +101,14 @@
           <div class="panel-title-row">
             <h2>Detection Results</h2>
             <div class="export-links">
-              <button id="downloadTreesBtn" type="button" class="btn-link">Trees JSON</button>
-              <button id="downloadPolysBtn" type="button" class="btn-link">Plots JSON</button>
+              <button id="downloadCrownsBtn" type="button" class="btn-link hidden">Crowns</button>
+              <button id="downloadTreesBtn" type="button" class="btn-link">Trees</button>
+              <button id="downloadPolysBtn" type="button" class="btn-link">Plots</button>
             </div>
+          </div>
+          <div id="resultModelRow" class="result-model-row hidden">
+            <span class="kpi-label">Model used</span>
+            <span id="resultModelBadge" class="badge badge-ok">—</span>
           </div>
           <div class="kpi-grid">
             <div class="kpi-card">
@@ -102,8 +119,17 @@
               <span class="kpi-label">Plots</span>
               <strong id="totalPlotsVal" class="kpi-value">0</strong>
             </div>
+            <div id="crownDiamCard" class="kpi-card hidden">
+              <span class="kpi-label">Mean Diameter</span>
+              <strong id="meanDiamVal" class="kpi-value">—</strong>
+            </div>
+            <div id="crownAreaCard" class="kpi-card hidden">
+              <span class="kpi-label">Canopy Area</span>
+              <strong id="totalAreaVal" class="kpi-value">—</strong>
+            </div>
           </div>
           <div class="layer-controls">
+            <label class="checkbox-row"><input id="toggleCrowns" type="checkbox" checked /> Show Crown Circles</label>
             <label class="checkbox-row"><input id="toggleHeatmap" type="checkbox" checked /> Show Heatmap</label>
             <label class="checkbox-row"><input id="toggleTrees" type="checkbox" checked /> Show Tree Dots</label>
             <label class="slider-row">Opacity <input id="counterOpacity" type="range" min="0" max="1" step="0.05" value="0.85" /></label>

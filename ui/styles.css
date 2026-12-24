@@ -261,6 +261,8 @@ input:focus, select:focus {
 .file-drop input { display: none; }
 
 .polygon-summary { font-size: 0.78rem; color: var(--muted); }
+.field-label { display: flex; flex-direction: column; gap: 4px; font-size: 0.74rem; color: var(--muted); }
+.result-model-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .advanced summary, .json-viewer summary { font-size: 0.78rem; color: var(--muted); cursor: pointer; user-select: none; }
 
 .param-grid {

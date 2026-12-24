@@ -1,11 +1,16 @@
-# Tree Detection FastAPI Backend
+# Tree Crown Detection & Field Monitor Backend
 
-FastAPI service built from `notebooks/tree_detection_colab.ipynb` (ResNet-34 U-Net). Given GeoJSON field polygons, it fetches Esri World Imagery tiles, runs sliding-window heatmap inference, and returns:
+FastAPI service supporting both the new dual-head **crown circle** ResNet-34 U-Net from `notebooks/tree_crown_detection_colab.ipynb` (auto-detected when a 2-channel checkpoint is loaded) and the legacy 1-channel dot model from `notebooks/tree_detection_colab.ipynb`.
 
-1. **Per-plot & total tree counts** (`total_tree_count`, `plots[].tree_count`, and `polygons` GeoJSON with `tree_count`).
-2. **Prediction heatmap & tree points**:
-   - `plots[].heatmap`: transparent `magma` PNG (`image_base64`) cropped/masked to each plot with exact WGS84 `[west, south, east, north]` bounds (`bounds_4326`) for Leaflet/Mapbox `ImageOverlay`.
-   - `trees`: GeoJSON `FeatureCollection` of detected tree `Point` features (`poly_id`, `score`) in `EPSG:4326`.
+Given field polygons (`.geojson` or `.gpkg`), it fetches Esri World Imagery tiles (reprojected to local UTM at `GSD = 0.30` m/px for the crown model), runs sliding-window inference, and returns:
+
+1. **Per-plot & total tree counts + canopy stats** (`total_tree_count`, `mean_radius_m`, `mean_diameter_m`, `total_crown_area_m2`).
+2. **Crown circle polygons** (`crowns` GeoJSON in `EPSG:4326`, buffered in UTM metres).
+3. **Tree centres & heatmap overlay**:
+   - `trees`: GeoJSON `FeatureCollection` of detected centres (`tree_id`, `poly_id`, `radius_m`, `diameter_m`, `area_m2`, `score`).
+   - `plots[].heatmap`: transparent `magma` PNG (`image_base64`) masked to each plot with WGS84 `[west, south, east, north]` bounds (`bounds_4326`).
+
+> **Multiple Models:** Keep your older dot model as `checkpoints/best.pt` and save the new crown model as `checkpoints/crown_best.pt` (any `*.pt` in `checkpoints/` is auto-discovered). Select which model to run in the UI dropdown or via `?model=crown_best.pt` / `?model=best.pt`. `tree_crown_detection_colab.ipynb` trains with `segmentation-models-pytorch==0.5.0`.
 
 ## Setup
 
@@ -36,8 +41,9 @@ FastAPI service built from `notebooks/tree_detection_colab.ipynb` (ResNet-34 U-N
 
 ## Endpoints
 
-- `GET /health` — Check whether `best.pt` is loaded, active device (`mps` / `cuda` / `cpu`), checkpoint metadata (`thr`, `zoom`, `min_dist`, `crop`), and tile cache size.
-- `POST /reload` — Reload `checkpoints/best.pt` from disk without restarting the server.
+- `GET /health` — Check default model status, active device (`mps` / `cuda` / `cpu`), available checkpoints, and tile cache size.
+- `GET /models` — List all discovered `*.pt` checkpoints in `checkpoints/` with `model_type` (`crown` / `dot`), metadata, and default flag.
+- `POST /reload` — Rescan `checkpoints/` and reload all `.pt` checkpoints from disk without restarting the server.
 - `POST /predict` — Accepts either a raw GeoJSON `FeatureCollection` / `Feature` / `Polygon` / `MultiPolygon`, or:
   ```json
   {
@@ -47,9 +53,9 @@ FastAPI service built from `notebooks/tree_detection_colab.ipynb` (ResNet-34 U-N
     "include_heatmap": true
   }
   ```
-- `POST /predict/upload` — Accepts a multipart `.geojson` file upload (`file=@plots.geojson`).
+- `POST /predict/upload` — Accepts a multipart `.geojson` or `.gpkg` file upload (`file=@plots.gpkg`, optional `?layer=name`).
 - `POST /predict/stream` — Same as `/predict`, streaming live Server-Sent Events (`progress` updates for tile fetching, inference patches, peak detection, heatmap encoding, plus final `result`).
-- `POST /predict/upload/stream` — Same as `/predict/upload`, streaming live Server-Sent Events.
+- `POST /predict/upload/stream` — Same as `/predict/upload` (`.geojson` or `.gpkg`), streaming live Server-Sent Events.
 - `POST /monitor` & `POST /monitor/stream` — Multi-sensor field monitoring over a date range (defaults to last 6 months) using Microsoft Planetary Computer (`sentinel-2-l2a` NDVI/NDRE/NDMI, `sentinel-1-rtc` RVI/VH dB, `landsat-c2-l2` LST) and CHIRPS rainfall (with Open-Meteo fallback), plus crown-masked indices when detected trees are passed.
 - `POST /monitor/upload` & `POST /monitor/upload/stream` — Multipart `.geojson` upload equivalents for field monitoring.
 

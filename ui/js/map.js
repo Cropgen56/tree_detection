@@ -71,6 +71,7 @@ window.TreeApp.initMap = function initMap() {
 
   const drawnItems = new L.FeatureGroup().addTo(map);
   const heatmapGroup = new L.LayerGroup().addTo(map);
+  const crownsGroup = new L.LayerGroup().addTo(map);
   const treesGroup = new L.LayerGroup().addTo(map);
   const indexGroup = new L.LayerGroup().addTo(map);
 
@@ -78,6 +79,7 @@ window.TreeApp.initMap = function initMap() {
     { "Esri Satellite": esriLayer, "OpenStreetMap": osmLayer },
     {
       "Field Polygons": drawnItems,
+      "Crown Circles": crownsGroup,
       "Tree Heatmap": heatmapGroup,
       "Tree Dots": treesGroup,
       "Satellite Index": indexGroup,
@@ -98,15 +100,43 @@ window.TreeApp.initMap = function initMap() {
   });
   map.addControl(drawControl);
 
+  function formatTreePopup(p) {
+    const lines = [];
+    if (p.tree_id !== undefined) lines.push(`Tree #${p.tree_id} (Plot #${p.poly_id})`);
+    else lines.push(`Plot #${p.poly_id}`);
+    if (p.radius_m !== undefined && p.radius_m !== null) {
+      lines.push(`Radius: ${Number(p.radius_m).toFixed(2)} m (Ø ${Number(p.diameter_m).toFixed(2)} m)`);
+      lines.push(`Area: ${Number(p.area_m2).toFixed(2)} m²`);
+    }
+    lines.push(`Score: ${Number(p.score).toFixed(3)}`);
+    return lines.join("<br/>");
+  }
+
   return {
     map,
     drawnItems,
     heatmapGroup,
+    crownsGroup,
     treesGroup,
     indexGroup,
     fitPolygons() {
       const b = drawnItems.getBounds();
       if (b.isValid()) map.fitBounds(b, { padding: [30, 30], maxZoom: 19 });
+    },
+    renderCrowns(crownsGeoJson) {
+      crownsGroup.clearLayers();
+      if (!crownsGeoJson?.features?.length) return;
+      L.geoJSON(crownsGeoJson, {
+        style: {
+          color: "#42ff61",
+          weight: 1.5,
+          fillColor: "#22c55e",
+          fillOpacity: 0.14,
+        },
+        onEachFeature: (feature, layer) => {
+          layer.bindPopup(formatTreePopup(feature.properties || {}));
+        },
+      }).addTo(crownsGroup);
     },
     renderTreeDots(treesGeoJson) {
       treesGroup.clearLayers();
@@ -114,15 +144,14 @@ window.TreeApp.initMap = function initMap() {
       L.geoJSON(treesGeoJson, {
         pointToLayer: (feature, latlng) =>
           L.circleMarker(latlng, {
-            radius: 4,
+            radius: 3.5,
             color: "#000000",
             weight: 1,
             fillColor: "#fde047",
             fillOpacity: 0.95,
           }),
         onEachFeature: (feature, layer) => {
-          const p = feature.properties || {};
-          layer.bindPopup(`Plot #${p.poly_id}<br/>Confidence: ${Number(p.score).toFixed(3)}`);
+          layer.bindPopup(formatTreePopup(feature.properties || {}));
         },
       }).addTo(treesGroup);
     },

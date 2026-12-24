@@ -9,6 +9,10 @@ from pydantic import BaseModel, Field
 class PredictOptions(BaseModel):
     """Optional inference parameters; omitted values use checkpoint/server defaults."""
 
+    model: str | None = Field(
+        default=None,
+        description="Checkpoint filename in checkpoints/ (e.g. 'crown_best.pt' or 'best.pt'). Defaults to active default model.",
+    )
     zoom: int | None = Field(
         default=None,
         ge=1,
@@ -37,9 +41,19 @@ class PredictOptions(BaseModel):
         le=200.0,
         description="Spatial context buffer around each polygon in metres.",
     )
+    gsd: float | None = Field(
+        default=None,
+        gt=0.05,
+        le=5.0,
+        description="Target model grid resolution in metres/pixel (crown model; defaults to checkpoint gsd or 0.30).",
+    )
     include_heatmap: bool = Field(
         default=True,
         description="Include base64 PNG heatmap overlay per polygon.",
+    )
+    include_crowns: bool = Field(
+        default=True,
+        description="Include crown circle polygons GeoJSON (crown model only).",
     )
     heatmap_max_dim: int = Field(
         default=1024,
@@ -66,22 +80,31 @@ class HeatmapOverlay(BaseModel):
 
 
 class PlotPrediction(BaseModel):
-    """Per-polygon tree count and optional heatmap overlay."""
+    """Per-polygon tree count, crown metrics, and optional heatmap overlay."""
 
     poly_id: int
     tree_count: int
+    mean_radius_m: float | None = None
+    mean_diameter_m: float | None = None
+    total_crown_area_m2: float | None = None
     properties: dict[str, Any] = Field(default_factory=dict)
     heatmap: HeatmapOverlay | None = None
 
 
 class PredictResponse(BaseModel):
-    """Combined prediction response with counts, GeoJSON features, and heatmap overlays."""
+    """Combined prediction response with counts, crown metrics, GeoJSON features, and heatmaps."""
 
+    model_name: str = "best.pt"
+    model_type: str = "dot"
     total_tree_count: int
+    total_crown_area_m2: float | None = None
+    mean_radius_m: float | None = None
+    mean_diameter_m: float | None = None
     params_used: dict[str, Any] = Field(default_factory=dict)
     plots: list[PlotPrediction]
     polygons: dict[str, Any]
     trees: dict[str, Any]
+    crowns: dict[str, Any] = Field(default_factory=lambda: {"type": "FeatureCollection", "features": []})
 
 
 class MonitorRequest(BaseModel):
@@ -141,11 +164,34 @@ class MonitorResponse(BaseModel):
     polygons: dict[str, Any]
 
 
+class ModelInfo(BaseModel):
+    """Metadata and status for one discovered checkpoint file."""
+
+    name: str
+    path: str
+    model_loaded: bool
+    model_type: str | None = None
+    device: str
+    load_error: str | None = None
+    model_meta: dict[str, Any] = Field(default_factory=dict)
+    is_default: bool = False
+
+
+class ModelsListResponse(BaseModel):
+    """All discovered checkpoints and the active default."""
+
+    default_model: str
+    models: list[ModelInfo]
+
+
 class HealthResponse(BaseModel):
     """Service health and model status."""
 
     status: str
     model_loaded: bool
+    model_name: str | None = None
+    model_type: str | None = None
+    available_models: list[str] = Field(default_factory=list)
     ckpt_path: str
     device: str
     load_error: str | None = None
