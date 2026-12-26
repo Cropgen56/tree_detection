@@ -173,7 +173,16 @@ window.TreeApp.initCounter = function initCounter(ctx) {
       const sub = plot.mean_diameter_m != null
         ? ` • Ø ${Number(plot.mean_diameter_m).toFixed(2)} m`
         : "";
-      item.innerHTML = `<span>${escapeHtml(label)}${escapeHtml(sub)}</span><span class="plot-count">${plot.tree_count} trees</span>`;
+      const imgBits = [];
+      if (plot.imagery_date) imgBits.push(plot.imagery_date);
+      if (plot.imagery_resolution_m != null) imgBits.push(`${plot.imagery_resolution_m}m`);
+      if (plot.imagery_sensor) imgBits.push(plot.imagery_sensor);
+      else if (plot.imagery_source) imgBits.push(plot.imagery_source);
+      if (plot.max_map_level != null) imgBits.push(`max z${plot.max_map_level}`);
+      const metaLine = imgBits.length
+        ? `<small class="plot-item-sub">${escapeHtml(imgBits.join(" · "))}</small>`
+        : "";
+      item.innerHTML = `<div class="plot-item-main"><span>${escapeHtml(label)}${escapeHtml(sub)}</span>${metaLine}</div><span class="plot-count">${plot.tree_count} trees</span>`;
       item.addEventListener("click", () => {
         if (overlayBounds) {
           mapCtrl.map.fitBounds(overlayBounds, { padding: [30, 30], maxZoom: 19 });

@@ -87,6 +87,11 @@ class PlotPrediction(BaseModel):
     mean_radius_m: float | None = None
     mean_diameter_m: float | None = None
     total_crown_area_m2: float | None = None
+    imagery_date: str | None = None
+    imagery_resolution_m: float | None = None
+    imagery_source: str | None = None
+    imagery_sensor: str | None = None
+    max_map_level: int | None = None
     properties: dict[str, Any] = Field(default_factory=dict)
     heatmap: HeatmapOverlay | None = None
 

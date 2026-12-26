@@ -392,12 +392,25 @@ input:focus, select:focus {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 8px 10px;
   cursor: pointer;
   font-size: 0.8rem;
+}
+
+.plot-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plot-item-sub {
+  font-size: 0.7rem;
+  color: var(--muted);
 }
 
 .plot-item:hover, .plot-item.selected { border-color: var(--accent); }

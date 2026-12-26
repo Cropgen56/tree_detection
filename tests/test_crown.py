@@ -311,7 +311,8 @@ def test_multi_model_discovery_selection_and_shared_cache(tmp_path: Path):
         assert r_crown.json()["model_name"] == "crown_best.pt"
         assert r_crown.json()["model_type"] == "crown"
         assert r_crown.json()["params_used"]["model_name"] == "crown_best.pt"
-        calls_after_crown = mock_get.call_count
+        tile_calls = lambda: sum(1 for c in mock_get.call_args_list if "identify" not in str(c.args[0]))
+        calls_after_crown = tile_calls()
         assert calls_after_crown > 0
 
         # Explicit query param selects legacy best.pt and reuses warm tile cache
@@ -321,7 +322,7 @@ def test_multi_model_discovery_selection_and_shared_cache(tmp_path: Path):
         assert r_dot.json()["model_type"] == "dot"
         assert r_dot.json()["params_used"]["model_name"] == "best.pt"
         assert r_dot.json()["crowns"]["features"] == []
-        assert mock_get.call_count == calls_after_crown
+        assert tile_calls() == calls_after_crown
 
         # JSON body selection also works
         r_body = client.post("/predict", json={"geojson": SAMPLE_PLOT, "model": "best.pt"})
@@ -331,3 +332,75 @@ def test_multi_model_discovery_selection_and_shared_cache(tmp_path: Path):
         # Unknown model name returns 404
         r_missing = client.post("/predict?model=nope.pt", json=SAMPLE_PLOT)
         assert r_missing.status_code == 404
+
+
+def test_esri_imagery_metadata_parsing_cache_and_api(tmp_path: Path):
+    from app.tiles import TileCache, fetch_esri_metadata
+
+    calls = {"identify": 0}
+    session = MagicMock()
+    png_bytes = _make_png_bytes()
+
+    def fake_get(url, timeout=30.0, **kwargs):
+        resp = MagicMock()
+        resp.ok = True
+        resp.status_code = 200
+        if "identify" in url:
+            calls["identify"] += 1
+            resp.json.return_value = {
+                "results": [
+                    {
+                        "layerId": 0,
+                        "attributes": {
+                            "DATE (YYYYMMDD)": "20260108",
+                            "RESOLUTION (M)": "0.5",
+                            "DESCRIPTION": "WV02",
+                            "SOURCE": "Vantor",
+                            "SOURCE_INFO": "Vivid Advanced",
+                            "MinMapLevel": "12",
+                            "MaxMapLevel": "19",
+                            "DrawOrder": "80",
+                        },
+                    }
+                ]
+            }
+        else:
+            resp.content = png_bytes
+        return resp
+
+    session.get.side_effect = fake_get
+    cache = TileCache(max_entries=16)
+    tile_url = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false"
+
+    m1 = fetch_esri_metadata(77.5904, 12.9704, 18, tile_url, session, cache)
+    assert m1 == {
+        "imagery_date": "2026-01-08",
+        "imagery_resolution_m": 0.5,
+        "imagery_source": "Vantor (Vivid Advanced)",
+        "imagery_sensor": "WV02",
+        "max_map_level": 19,
+    }
+    assert calls["identify"] == 1
+    # Cached hit for nearby point
+    m2 = fetch_esri_metadata(77.59041, 12.97041, 18, tile_url, session, cache)
+    assert m2 == m1
+    assert calls["identify"] == 1
+
+    # End-to-end API surface check
+    ckpt = tmp_path / "crown_best.pt"
+    _save_crown_checkpoint(ckpt, centre_bias=-4.0)
+    app = create_app(Settings(ckpt_path=str(ckpt), device="cpu"))
+    with TestClient(app) as client:
+        client.app.state.models.session.get = fake_get
+        r = client.post("/predict", json=SAMPLE_PLOT)
+        assert r.status_code == 200
+        data = r.json()
+        p0 = data["plots"][0]
+        assert p0["imagery_date"] == "2026-01-08"
+        assert p0["imagery_resolution_m"] == 0.5
+        assert p0["imagery_source"] == "Vantor (Vivid Advanced)"
+        assert p0["imagery_sensor"] == "WV02"
+        assert p0["max_map_level"] == 19
+        poly_props = data["polygons"]["features"][0]["properties"]
+        assert poly_props["imagery_date"] == "2026-01-08"
+        assert poly_props["imagery_sensor"] == "WV02"

@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import io
+import logging
 import math
 import threading
 import time
@@ -24,6 +26,11 @@ import requests
 from shapely.geometry.base import BaseGeometry
 
 ORIGIN = 20037508.342789244
+DEFAULT_ESRI_IDENTIFY_URL = (
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/identify"
+)
+
+logger = logging.getLogger(__name__)
 
 _MAGMA_CMAP = matplotlib.colormaps["magma"]
 _MAGMA_RGB_LUT = (_MAGMA_CMAP(np.linspace(0.0, 1.0, 256))[:, :3] * 255).astype(np.uint8)
@@ -35,7 +42,22 @@ class TileCache:
     def __init__(self, max_entries: int = 2048):
         self.max_entries = max(0, max_entries)
         self._data: OrderedDict[tuple[int, int, int], np.ndarray] = OrderedDict()
+        self._meta: OrderedDict[tuple[float, float, int], dict[str, Any] | None] = OrderedDict()
         self._lock = threading.Lock()
+
+    def get_meta(self, key: tuple[float, float, int]) -> tuple[bool, dict[str, Any] | None]:
+        with self._lock:
+            if key not in self._meta:
+                return False, None
+            self._meta.move_to_end(key)
+            return True, self._meta[key]
+
+    def put_meta(self, key: tuple[float, float, int], value: dict[str, Any] | None) -> None:
+        with self._lock:
+            self._meta[key] = value
+            self._meta.move_to_end(key)
+            while len(self._meta) > 512:
+                self._meta.popitem(last=False)
 
     def get(self, key: tuple[int, int, int]) -> np.ndarray | None:
         if self.max_entries == 0:
@@ -145,6 +167,128 @@ def fetch_esri_bounds(
 
     tf = from_origin(x0 * ts - ORIGIN, ORIGIN - y0 * ts, res, res)
     return img, tf, res
+
+
+def _clean_esri_val(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return None if not s or s.lower() == "null" else s
+
+
+def _parse_esri_date(attrs: dict[str, Any]) -> str | None:
+    raw = _clean_esri_val(attrs.get("DATE (YYYYMMDD)")) or _clean_esri_val(attrs.get("SRC_DATE"))
+    if raw and len(raw) == 8 and raw.isdigit():
+        try:
+            return datetime.strptime(raw, "%Y%m%d").date().isoformat()
+        except ValueError:
+            pass
+    raw2 = _clean_esri_val(attrs.get("SRC_DATE2"))
+    if raw2:
+        for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(raw2, fmt).date().isoformat()
+            except ValueError:
+                continue
+    return None
+
+
+def _pick_esri_record(results: list[dict[str, Any]], zoom: int) -> dict[str, Any] | None:
+    candidates: list[tuple[int, float, dict[str, Any]]] = []
+    for row in results:
+        attrs = row.get("attributes")
+        if not isinstance(attrs, dict):
+            continue
+        min_z = _clean_esri_val(attrs.get("MinMapLevel"))
+        max_z = _clean_esri_val(attrs.get("MaxMapLevel"))
+        if min_z is not None and max_z is not None:
+            try:
+                if not (int(float(min_z)) <= zoom <= int(float(max_z))):
+                    continue
+            except ValueError:
+                pass
+        draw_raw = _clean_esri_val(attrs.get("DrawOrder"))
+        res_raw = _clean_esri_val(attrs.get("RESOLUTION (M)"))
+        draw_order = int(float(draw_raw)) if draw_raw is not None else 0
+        res_val = float(res_raw) if res_raw is not None else 999.0
+        candidates.append((draw_order, -res_val, attrs))
+
+    if candidates:
+        candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        return candidates[0][2]
+    first = results[0].get("attributes") if results else None
+    return first if isinstance(first, dict) else None
+
+
+def fetch_esri_metadata(
+    lon: float,
+    lat: float,
+    zoom: int,
+    tile_url: str,
+    session: requests.Session,
+    tile_cache: TileCache,
+    timeout_s: float = 8.0,
+) -> dict[str, Any] | None:
+    """Query Esri World Imagery identify endpoint for capture date, resolution, sensor, and max zoom."""
+    cache_key = (round(lat, 3), round(lon, 3), int(zoom))
+    hit, cached = tile_cache.get_meta(cache_key)
+    if hit:
+        return cached
+
+    if "/tile/" in tile_url and "MapServer" in tile_url:
+        identify_url = tile_url.split("/tile/")[0] + "/identify"
+    else:
+        identify_url = DEFAULT_ESRI_IDENTIFY_URL
+
+    try:
+        resp = session.get(
+            identify_url,
+            params={
+                "geometry": f"{lon},{lat}",
+                "geometryType": "esriGeometryPoint",
+                "sr": "4326",
+                "layers": "visible:0",
+                "tolerance": "0",
+                "mapExtent": f"{lon - 0.01},{lat - 0.01},{lon + 0.01},{lat + 0.01}",
+                "imageDisplay": "512,512,96",
+                "returnGeometry": "false",
+                "f": "json",
+            },
+            timeout=timeout_s,
+        )
+        if not resp.ok:
+            return None
+        payload = resp.json()
+        results = payload.get("results") or []
+        if not results:
+            tile_cache.put_meta(cache_key, None)
+            return None
+        attrs = _pick_esri_record(results, zoom)
+        if not attrs:
+            tile_cache.put_meta(cache_key, None)
+            return None
+
+        res_raw = _clean_esri_val(attrs.get("RESOLUTION (M)"))
+        max_z_raw = _clean_esri_val(attrs.get("MaxMapLevel"))
+        src = _clean_esri_val(attrs.get("SOURCE"))
+        src_info = _clean_esri_val(attrs.get("SOURCE_INFO"))
+        if src and src_info and src.lower() != src_info.lower():
+            source_label = f"{src} ({src_info})"
+        else:
+            source_label = src or src_info
+
+        meta: dict[str, Any] = {
+            "imagery_date": _parse_esri_date(attrs),
+            "imagery_resolution_m": round(float(res_raw), 3) if res_raw is not None else None,
+            "imagery_source": source_label,
+            "imagery_sensor": _clean_esri_val(attrs.get("DESCRIPTION")),
+            "max_map_level": int(float(max_z_raw)) if max_z_raw is not None else None,
+        }
+        tile_cache.put_meta(cache_key, meta)
+        return meta
+    except Exception as exc:
+        logger.debug("Esri metadata lookup skipped for (%s, %s): %s", lat, lon, exc)
+        return None
 
 
 def fetch_utm_rgb_grid(

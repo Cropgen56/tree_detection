@@ -34,6 +34,7 @@ from app.tiles import (
     ORIGIN,
     TileCache,
     fetch_esri_bounds,
+    fetch_esri_metadata,
     fetch_utm_rgb_grid,
     render_heatmap_png,
 )
@@ -231,6 +232,11 @@ class PolygonPrediction:
     mean_radius_m: float | None = None
     mean_diameter_m: float | None = None
     total_crown_area_m2: float | None = None
+    imagery_date: str | None = None
+    imagery_resolution_m: float | None = None
+    imagery_source: str | None = None
+    imagery_sensor: str | None = None
+    max_map_level: int | None = None
     heatmap_base64: str | None = None
     heatmap_bounds_4326: list[float] | None = None
     heatmap_width: int | None = None
@@ -364,6 +370,15 @@ class TreeDetectorService:
             timeout_s=self.settings.request_timeout_s,
             progress_cb=plot_cb,
         )
+        centroid_4326 = geom_4326.centroid
+        img_meta = fetch_esri_metadata(
+            lon=float(centroid_4326.x),
+            lat=float(centroid_4326.y),
+            zoom=zoom_val,
+            tile_url=self.settings.esri_tile_url,
+            session=self.session,
+            tile_cache=self.tile_cache,
+        ) or {}
 
         with self._infer_lock:
             heat, radii = predict_crown_maps(
@@ -429,6 +444,11 @@ class TreeDetectorService:
             mean_radius_m=mean_r,
             mean_diameter_m=mean_d,
             total_crown_area_m2=total_area,
+            imagery_date=img_meta.get("imagery_date"),
+            imagery_resolution_m=img_meta.get("imagery_resolution_m"),
+            imagery_source=img_meta.get("imagery_source"),
+            imagery_sensor=img_meta.get("imagery_sensor"),
+            max_map_level=img_meta.get("max_map_level"),
             heatmap_base64=b64,
             heatmap_bounds_4326=bounds_4326,
             heatmap_width=out_w,
@@ -474,6 +494,16 @@ class TreeDetectorService:
             timeout_s=self.settings.request_timeout_s,
             progress_cb=plot_cb,
         )
+        centroid_3857 = geom_3857.centroid
+        clon, clat = _TO_4326.transform(float(centroid_3857.x), float(centroid_3857.y))
+        img_meta = fetch_esri_metadata(
+            lon=float(clon),
+            lat=float(clat),
+            zoom=zoom_val,
+            tile_url=self.settings.esri_tile_url,
+            session=self.session,
+            tile_cache=self.tile_cache,
+        ) or {}
 
         with self._infer_lock:
             heatmap = predict_heatmap(
@@ -556,6 +586,11 @@ class TreeDetectorService:
             poly_id=idx,
             tree_count=len(detections),
             detections=detections,
+            imagery_date=img_meta.get("imagery_date"),
+            imagery_resolution_m=img_meta.get("imagery_resolution_m"),
+            imagery_source=img_meta.get("imagery_source"),
+            imagery_sensor=img_meta.get("imagery_sensor"),
+            max_map_level=img_meta.get("max_map_level"),
             heatmap_base64=b64,
             heatmap_bounds_4326=bounds_4326,
             heatmap_width=out_w,

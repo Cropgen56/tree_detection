@@ -152,8 +152,9 @@ def test_predict_real_unet_and_heatmap_output(tmp_path: Path):
         assert west < east and south < north
         assert west <= 77.5900 + 1e-4 and east >= 77.5908 - 1e-4
 
-        # Second call on the same polygon should hit the tile cache with zero new HTTP requests
-        calls_after_first = mock_get.call_count
+        # Second call on the same polygon should hit the tile cache with zero new tile HTTP requests
+        tile_calls = lambda: sum(1 for c in mock_get.call_args_list if "identify" not in str(c.args[0]))
+        calls_after_first = tile_calls()
         assert calls_after_first > 0
         resp2 = client.post(
             "/predict?include_heatmap=false&threshold=0.5&buffer_m=10",
@@ -165,7 +166,7 @@ def test_predict_real_unet_and_heatmap_output(tmp_path: Path):
         assert d2["params_used"]["include_heatmap"] is False
         assert pytest.approx(d2["params_used"]["threshold"], rel=1e-5) == 0.5
         assert d2["params_used"]["buffer_m"] == 10.0
-        assert mock_get.call_count == calls_after_first
+        assert tile_calls() == calls_after_first
 
 
 def test_predict_deterministic_peak_counting_and_nodata_filter(tmp_path: Path, monkeypatch):

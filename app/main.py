@@ -67,6 +67,11 @@ def _build_response(
                 mean_radius_m=pred.mean_radius_m,
                 mean_diameter_m=pred.mean_diameter_m,
                 total_crown_area_m2=pred.total_crown_area_m2,
+                imagery_date=pred.imagery_date,
+                imagery_resolution_m=pred.imagery_resolution_m,
+                imagery_source=pred.imagery_source,
+                imagery_sensor=pred.imagery_sensor,
+                max_map_level=pred.max_map_level,
                 properties=props,
                 heatmap=heatmap_obj,
             )
@@ -77,6 +82,10 @@ def _build_response(
             poly_props["mean_radius_m"] = pred.mean_radius_m
             poly_props["mean_diameter_m"] = pred.mean_diameter_m
             poly_props["total_crown_area_m2"] = pred.total_crown_area_m2
+        for k in ("imagery_date", "imagery_resolution_m", "imagery_source", "imagery_sensor", "max_map_level"):
+            val = getattr(pred, k)
+            if val is not None:
+                poly_props[k] = val
         polygon_features.append(
             {"type": "Feature", "properties": poly_props, "geometry": mapping(geom_4326)}
         )
